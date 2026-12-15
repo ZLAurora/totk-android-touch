@@ -6,6 +6,8 @@
      boolean nativeCoverEnabled()      -> TOTK_COMPANION_COVER != "0" with companion enabled (default on)
      String nativeCoverSetting()       -> raw requested cover option, or "unset", for the policy log
      void nativeCoverLog(String message)-> native stderr / totk.log (also available when the companion is off)
+     boolean nativeFocusLogEnabled()   -> exact TOTK_FOCUS_LOG=1, log-only (default off)
+     boolean nativeWakeFocusEnabled()  -> TOTK_COMPANION_WAKE_FOCUS != "0" (default on; cover required by Java)
      String snapshot(int detail)        -> companion_snapshot() JSON for the running game
      boolean action(int kind, int arg)  -> kind 1: press and release Switch button `arg` (libnx Npad bit index)
      int request(String action, String category, int slot, String actor, int partition, long pouchGen)
@@ -35,8 +37,12 @@ static void JNICALL native_present_transform_hint(JNIEnv *env, jclass cls, jlong
     runtime_android_present_transform_hint((uint64_t)epoch,hint);
 }
 void runtime_android_text_done(JNIEnv *env, jclass cls, jlong serial, jbyteArray utf8);   /* frontend_android.c: swkbd */
+jstring runtime_android_boot_progress(JNIEnv *env, jclass cls, jlongArray counts);
 void runtime_android_game_focus(JNIEnv *env, jclass cls, jboolean focused, jboolean single_display);
 void runtime_android_game_input_focus(JNIEnv *env, jclass cls, jboolean top);
+void runtime_android_game_display_paused(JNIEnv *env, jclass cls, jboolean paused);
+jboolean runtime_android_game_display_pause_enabled(JNIEnv *env, jclass cls);
+void runtime_android_game_display_decision(JNIEnv *env, jclass cls, int owner, int external, int decision);
 /* feedback_android.c: the game's rumble and six-axis sensor */
 void runtime_android_motion(JNIEnv *env, jclass cls, jfloat ax, jfloat ay, jfloat az, jfloat gx, jfloat gy, jfloat gz);
 void runtime_android_motion_live(JNIEnv *env, jclass cls, jboolean on, jstring source);
@@ -57,6 +63,16 @@ static jstring JNICALL native_cover_setting(JNIEnv *env, jclass cls) {
     (void)cls;
     const char *option = getenv("TOTK_COMPANION_COVER");
     return (*env)->NewStringUTF(env, option ? option : "unset");
+}
+static jboolean JNICALL native_focus_log_enabled(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    const char *option = getenv("TOTK_FOCUS_LOG");
+    return option && !strcmp(option, "1") ? JNI_TRUE : JNI_FALSE;
+}
+static jboolean JNICALL native_wake_focus_enabled(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    const char *option = getenv("TOTK_COMPANION_WAKE_FOCUS");
+    return !option || strcmp(option, "0") ? JNI_TRUE : JNI_FALSE;
 }
 /* Same sink as all native runtime diagnostics: frontend_android.c log_start redirects fd 2 to totk.log.
    Do not gate diagnostics on native_enabled: the one cover-off policy line must remain observable too. */
@@ -198,6 +214,8 @@ __attribute__((visibility("default"))) jint JNI_OnLoad(JavaVM *vm, void *reserve
         {"nativeCoverEnabled", "()Z", (void *)native_cover_enabled},
         {"nativeCoverSetting", "()Ljava/lang/String;", (void *)native_cover_setting},
         {"nativeCoverLog", "(Ljava/lang/String;)V", (void *)native_cover_log},
+        {"nativeFocusLogEnabled", "()Z", (void *)native_focus_log_enabled},
+        {"nativeWakeFocusEnabled", "()Z", (void *)native_wake_focus_enabled},
         {"snapshot", "(I)Ljava/lang/String;", (void *)native_snapshot},
         {"action", "(II)Z", (void *)native_action},
         {"request", "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;IJ)I", (void *)native_request},
@@ -211,8 +229,12 @@ __attribute__((visibility("default"))) jint JNI_OnLoad(JavaVM *vm, void *reserve
         static const JNINativeMethod present_methods[] = {
             {"nativePresentTransformHint", "(JI)V", (void *)native_present_transform_hint},
             {"nativeTextInputDone", "(J[B)V", (void *)runtime_android_text_done},
+            {"nativeBootProgress", "([J)Ljava/lang/String;", (void *)runtime_android_boot_progress},
             {"nativeGameFocus", "(ZZ)V", (void *)runtime_android_game_focus},
             {"nativeGameInputFocus", "(Z)V", (void *)runtime_android_game_input_focus},
+            {"nativeGameDisplayPaused", "(Z)V", (void *)runtime_android_game_display_paused},
+            {"nativeGameDisplayPauseEnabled", "()Z", (void *)runtime_android_game_display_pause_enabled},
+            {"nativeGameDisplayDecision", "(III)V", (void *)runtime_android_game_display_decision},
             {"nativeMotion", "(FFFFFF)V", (void *)runtime_android_motion},
             {"nativeMotionLive", "(ZLjava/lang/String;)V", (void *)runtime_android_motion_live},
             {"nativeFeedbackEnabled", "()I", (void *)runtime_android_feedback_enabled},

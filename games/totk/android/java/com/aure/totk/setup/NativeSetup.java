@@ -13,6 +13,12 @@ public final class NativeSetup {
      *  "ok":true,"what":"TotK base 1.0.0 (XCI)","problem":null}], "route":"decrypted|containers|null","need":[...missing roles]} */
     public static native String inspect(String requestJson);
     public static native void cancel();
+    /** Validate a candidate plan against the installed base and exact patch-safety metadata; never applies writes. */
+    public static native String modsPreflight(String requestJson);
+    /** Prepare/backfill main-only safety metadata from the verified ExeFS; cancellable through cancel(). */
+    public static native String modsPrepareSafety(String requestJson, Listener listener);
+    /** Inspect one IPS/IPS32/pchtxt file for preview and details. */
+    public static native String modsInspectPatch(String requestJson);
     /** Blocking (worker thread). Copies the game data from one app folder to another (an SD card and back):
      *  request {"from":dir,"to":dir,"privateDir":..,"romfsPartBytes":N}; stages into <to>/.move, verifies, renames into
      *  place, install.json last. Progress stage "move". Returns {"ok":true} or {"ok":false,"stage":"move","code":..,

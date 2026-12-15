@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <signal.h>
 #include <sys/ucontext.h>
+#include <errno.h>
+#include <unistd.h>
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -80,4 +82,20 @@ static inline void host_sha256_hex(const void *p, size_t n, char hex[65]) {
     unsigned char d[32]; host_sha256(p, n, d);
     for (unsigned i = 0; i < 32; i++) { hex[2 * i] = digits[d[i] >> 4]; hex[2 * i + 1] = digits[d[i] & 15]; }
     hex[64] = 0;
+}
+
+/* File-backed mappings can SIGBUS if a provider/storage process truncates a manifest. */
+static inline int host_sha256_fd_hex(int fd,size_t n,char hex[65]) {
+    host_sha256_ctx sha;host_sha256_init(&sha);uint8_t block[65536],d[32];
+    for(size_t at=0;at<n;) {
+        size_t count=n-at<sizeof block?n-at:sizeof block;
+        ssize_t got=pread(fd,block,count,(off_t)at);
+        if(got<0&&errno==EINTR)continue;
+        if(got<=0)return -1;
+        host_sha256_update(&sha,block,(size_t)got);at+=(size_t)got;
+    }
+    host_sha256_final(&sha,d);
+    static const char digits[]="0123456789abcdef";
+    for(unsigned i=0;i<32;i++){hex[2*i]=digits[d[i]>>4];hex[2*i+1]=digits[d[i]&15];}
+    hex[64]=0;return 0;
 }

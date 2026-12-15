@@ -471,8 +471,10 @@ class Move(Storage):
         self.assertTrue(out['ok'], out)
         g = self.game
         for rel, size in (('rewritten/v143/main.patched.bin', 70001), ('rewritten/v143/sdk.patched.bin', 3000), ('rewritten/v143/subsdk0.patched.bin', 999),
+                          ('rewritten/v143/mod-safety-v1.bin', 9000),
                           ('game-data/v143/runtime-tables.bin', 5000), ('shaders/v143/seed.vkpack', 40000), ('shaders/v143/seed-id.txt', 65),
-                          ('companion/index.json', 1200), ('companion/icons/a.webp', 30000), ('companion/map/G/1/0_0.webp', 9000), ('driver.so', 4096)):
+                          ('companion/index.json', 1200), ('companion/icons/a.webp', 30000), ('companion/map/G/1/0_0.webp', 9000), ('driver.so', 4096),
+                          ('mods/v143/catalog.json', 100), ('mods/v143/active.txt', 100), ('mods/v143/alpha/base/romfs/file', 1000)):
             (g / rel).parent.mkdir(parents=True, exist_ok=True); (g / rel).write_bytes(os.urandom(size))
         (g / 'companion/empty-dir').mkdir()
         for rel in ('totk.log', '.import/stale.log', 'shader-requests/x.txt', 'state/run.txt'):   # not game data

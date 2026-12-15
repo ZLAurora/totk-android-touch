@@ -130,6 +130,18 @@ class AdpfPolicy(unittest.TestCase):
                 assert(totk_adpf_span_target(1, 0, 49) == 15000000);
                 assert(totk_adpf_span_target(1, 0, 101) == 15000000);
                 assert(totk_adpf_span_target(1, 0, 0) == 15000000);
+                /* TOTK_ADPF_PRODUCER_PERIOD: a 30..59 Hz producer ceiling replaces the native60 period (40 fps: 25 ms
+                 * period, 22.5 ms at 90 %); frame generation, real30, 60 Hz and above, or 0 keep the native period. */
+                assert(totk_adpf_span_target_hz(1, 0, 90, 40) == 22500000);
+                assert(totk_adpf_span_target_hz(1, 0, 90, 30) == 29999999);
+                assert(totk_adpf_span_target_hz(1, 0, 100, 59) == 16949153);
+                assert(totk_adpf_span_target_hz(1, 0, 90, 0) == totk_adpf_span_target(1, 0, 90));
+                assert(totk_adpf_span_target_hz(1, 0, 90, 60) == 15000000);
+                assert(totk_adpf_span_target_hz(1, 0, 90, 120) == 15000000);
+                assert(totk_adpf_span_target_hz(1, 0, 90, 29) == 15000000);
+                assert(totk_adpf_span_target_hz(1, 1, 90, 40) == 29999999);
+                assert(totk_adpf_span_target_hz(0, 0, 90, 40) == 29999999);
+                assert(totk_adpf_span_target_hz(1, 0, 0, 40) == 22500000);
                 int parsed;
                 assert(totk_live_decimal("50", 50, 100, &parsed) && parsed == 50);
                 assert(totk_live_decimal("100", 50, 100, &parsed) && parsed == 100);

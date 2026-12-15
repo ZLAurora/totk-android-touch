@@ -915,6 +915,16 @@ int rw_rewrite_nso(const char *nso_path, const char *name, RwModule *out, uint8_
         run(R, name);
         RwLayout *l = &out->l; snprintf(l->name, sizeof l->name, "%s", name); memcpy(l->build_id, R->n.build_id, 33);
         l->text_end = R->text_end; l->ro_off = R->n.ro_off; l->data_off = R->n.data_off; l->key_page_off = R->key; l->patch_off = R->patch_off;
+        /* The same spans used for emission, including every linked retry segment.
+         * Keep heads separate from tails; collecting metadata must not touch the image. */
+        size_t cap = R->nk + R->nw + R->nc;
+        out->safety = xrealloc(R, NULL, (cap ? cap : 1) * sizeof *out->safety);
+        for (size_t i = 0; i < R->nk; i++) if (!is_done(R, R->kinds[i].a))
+            out->safety[out->nsafety++] = (ModSafetyRange){R->kinds[i].a, R->kinds[i].a + 4, R->kinds[i].a};
+        for (size_t i = 0; i < R->nw; i++)
+            out->safety[out->nsafety++] = (ModSafetyRange){R->win[i].v[0].a, R->win[i].v[R->win[i].n - 1].a + 4, R->win[i].v[0].a};
+        for (size_t i = 0; i < R->nc; i++)
+            out->safety[out->nsafety++] = (ModSafetyRange){R->calls[i].prefix, R->calls[i].call + 4, R->calls[i].prefix};
         tsvs(R, out);
         /* <name>.patched.bin = image (with key page) + zero padding to PATCH_OFF + patch area */
         size_t size = R->patch_off + 4 * R->np;
@@ -927,7 +937,7 @@ int rw_rewrite_nso(const char *nso_path, const char *name, RwModule *out, uint8_
         out->gates = R->gates; out->ngate = R->ng; R->gates = NULL;
         rc = RW_OK;
     } else rc = R->cancelled ? RW_CANCELLED : RW_FAIL;
-    if (rc != RW_OK) { for (int k = 0; k < 6; k++) free(out->tsv[k].p); memset(out, 0, sizeof *out); if (rc == RW_CANCELLED) snprintf(err, errlen, "cancelled"); }
+    if (rc != RW_OK) { free(out->safety); for (int k = 0; k < 6; k++) free(out->tsv[k].p); memset(out, 0, sizeof *out); if (rc == RW_CANCELLED) snprintf(err, errlen, "cancelled"); }
     cs_insn *bufs[2] = {R->d1, R->d2};
     for (int k = 0; k < 2; k++) if (bufs[k]) cs_free(bufs[k], 1);
     if (R->hd) cs_close(&R->hd);
@@ -942,4 +952,4 @@ int rw_rewrite_nso(const char *nso_path, const char *name, RwModule *out, uint8_
     return rc;
 }
 
-void rw_free_module(RwModule *m) { free(m->image); free(m->gates); for (int k = 0; k < 6; k++) free(m->tsv[k].p); memset(m, 0, sizeof *m); }
+void rw_free_module(RwModule *m) { free(m->safety); free(m->image); free(m->gates); for (int k = 0; k < 6; k++) free(m->tsv[k].p); memset(m, 0, sizeof *m); }

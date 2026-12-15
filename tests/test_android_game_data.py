@@ -106,13 +106,13 @@ class GameData(unittest.TestCase):
         cls.dir = Path(cls.temp.name)
         (cls.dir / 'reader.c').write_text(READER)
         cls.reader = cls.dir / 'reader'
-        cls.build([cls.dir / 'reader.c', RUNTIME / 'game_data.c'], cls.reader)
         loader = (RUNTIME / 'loader.c').read_text()
         block = loader[loader.index("/* The three modules' tables"):loader.index('static size_t page_up(')]
         (cls.dir / 'tables.c').write_text(TABLES_PRELUDE + block + TABLES_MAIN)
         # host_os.c's portable SHA-256 only (the rest of that file is arm64 Linux / Android specific)
         host = (RUNTIME / 'host_os.c').read_text()
         (cls.dir / 'sha.c').write_text('#include "host_os.h"\n#include <string.h>\n' + host[host.index('/* SHA-256 (FIPS 180-4)'):host.rindex('#endif')])
+        cls.build([cls.dir / 'reader.c', RUNTIME / 'game_data.c', cls.dir / 'sha.c'], cls.reader)
         cls.tables = cls.dir / 'tables'
         cls.build(cls.table_sources(), cls.tables)
 

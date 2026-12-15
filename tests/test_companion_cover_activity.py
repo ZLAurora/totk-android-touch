@@ -17,6 +17,7 @@ PROBE = TOTK / 'tests/displays/CoverActivityProbe.java'
 
 STUBS = {
     'android/os/Bundle.java': 'package android.os; public class Bundle {}',
+    'android/os/SystemClock.java': 'package android.os; public class SystemClock { public static long uptimeMillis() { return 1000; } public static long elapsedRealtime() { return 61000; } }',
     'android/content/Intent.java': '''package android.content;
 import java.util.HashMap;
 public class Intent {
@@ -30,6 +31,8 @@ public class Activity {
  private Intent intent; private Display display; private boolean finished, destroyed; private final Window window = new Window();
  protected void onCreate(Bundle state) {} protected void onNewIntent(Intent value) {} protected void onDestroy() { destroyed = true; }
  public void onTopResumedActivityChanged(boolean top) {}
+ protected void onResume() {} protected void onPause() {} protected void onStop() {}
+ public int getTaskId() { return 17; } public boolean hasWindowFocus() { return false; }
  public boolean isFinishing() { return finished; } public boolean isDestroyed() { return destroyed; }
  public void topResumedForTest(boolean top) { onTopResumedActivityChanged(top); }
  public Window getWindow() { return window; } public void setContentView(View view) {}
@@ -46,11 +49,12 @@ public class Activity {
     'android/util/Log.java': 'package android.util; public final class Log { public static int i(String tag, String msg) { return 0; } public static int w(String tag, String msg) { return 0; } }',
     'android/view/Display.java': 'package android.view; public final class Display { private final int id; public Display(int id) { this.id = id; } public int getDisplayId() { return id; } }',
     'android/view/View.java': 'package android.view; public class View { public View(Object context) {} public void setBackgroundColor(int color) {} }',
-    'android/view/Window.java': 'package android.view; public class Window { public void addFlags(int flags) {} }',
-    'android/view/WindowManager.java': 'package android.view; public interface WindowManager { final class LayoutParams { public static final int FLAG_NOT_FOCUSABLE=8, FLAG_NOT_TOUCHABLE=16; } }',
+    'android/view/Window.java': 'package android.view; public class Window { private final WindowManager.LayoutParams attributes = new WindowManager.LayoutParams(); public void addFlags(int flags) { attributes.flags |= flags; } public WindowManager.LayoutParams getAttributes() { return attributes; } }',
+    'android/view/WindowManager.java': 'package android.view; public interface WindowManager { final class LayoutParams { public int type=1, flags; public static final int FLAG_NOT_FOCUSABLE=8, FLAG_NOT_TOUCHABLE=16; } }',
     'com/aure/totk/companion/PresentationController.java': 'package com.aure.totk.companion; import android.view.Window; public final class PresentationController { static void immersive(Window window, boolean value) {} }',
     'com/aure/totk/companion/CompanionNative.java': '''package com.aure.totk.companion;
 public final class CompanionNative {
+ public static boolean isFocusLogEnabled() { return Boolean.getBoolean("focusLog"); }
  public static boolean logCover(String message) { System.err.println("[TotkCompanion] " + message); return true; }
 }''',
 }
@@ -79,8 +83,8 @@ class CoverActivityTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
-    def probe(self, scenario):
-        result = subprocess.run([self.java, '-cp', self.temp.name, 'com.aure.totk.companion.CoverActivityProbe', scenario],
+    def probe(self, scenario, diagnostic=False):
+        result = subprocess.run([self.java, '-DfocusLog=' + str(diagnostic).lower(), '-cp', self.temp.name, 'com.aure.totk.companion.CoverActivityProbe', scenario],
                                 check=True, capture_output=True, text=True, timeout=60)
         self.last_stderr = result.stderr
         return result.stdout.strip().splitlines()
@@ -121,6 +125,15 @@ class CoverActivityTests(unittest.TestCase):
         self.assertIn('stale602=false current603=false', lines)
         self.assertTrue(any(line.startswith('afterStaleCallback=false events=') for line in lines))
         self.assertIn('[TotkCompanion] cover finish token=601 reason=session_end\n', self.last_stderr)
+
+    def test_opt_in_diagnostics_preserve_cover_authority_and_token_cleanup(self):
+        ordinary = self.probe('top-resumed')
+        self.assertNotIn('focus-cover', self.last_stderr)
+        diagnostic = self.probe('top-resumed', diagnostic=True)
+        self.assertEqual(ordinary, diagnostic)
+        self.assertIn('focus-cover v=1 uptime_ms=1000 elapsed_ms=61000 event=bind token=601 task=17 display=4', self.last_stderr)
+        self.assertIn('event=top_resumed token=601', self.last_stderr)
+        self.assertIn('type=1 flags=24', self.last_stderr)
 
 
 if __name__ == '__main__':

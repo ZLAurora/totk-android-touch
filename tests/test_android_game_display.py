@@ -204,7 +204,8 @@ class GameDisplayTests(unittest.TestCase):
                   + local_class((JAVA / 'GameLaunch.java').read_text(), 'GameLaunch')
                   + 'class PresentationController { int changed; void onDisplayChanged(int id) { changed++; }\n'
                   + methods + '}\nclass TotkActivity extends Activity { boolean displayMoveRequested, settingsRequested, resumed = true; '
-                  + 'PresentationController companion = new PresentationController();\n' + callbacks + '}\n' + PROBE)
+                  + 'GameDisplaySleep displaySleep; PresentationController companion = new PresentationController();\n' + callbacks + '}\n'
+                  + 'class GameDisplaySleep { void refresh() {} }\n' + PROBE)
         path = cls.work / 'GameDisplayProbe.java'
         path.write_text(source)
         cls.run_command([javac, '--release', '17', '-d', cls.work, path])

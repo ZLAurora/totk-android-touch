@@ -3741,6 +3741,9 @@ static uint32_t pipe_write_mask(const pipe_key *k) {   /* the key's channel mask
     for (unsigned i = 0; i < 8; i++) if (!(outputs >> i & 1)) mask &= ~(0xfu << (4 * i));
     return mask;
 }
+static int pipe_prewarm_cached(pipe_ent *e);
+static VkResult pipe_create(const pipe_key *k, VkPipelineLayout layout, VkPipelineCreateFlags flags, VkPipeline *out, uint64_t frame, int synchronous);
+static vk_lend pipe_publish(pipe_ent *e, VkResult r, VkPipeline p, uint64_t dt);
 #include "vk_pso_runtime.inc"
 static void pipe_enqueue(pipe_ent *e) {
     pthread_mutex_lock(&g_pq_mu);
@@ -3787,8 +3790,10 @@ static void pipe_key_fill(pipe_key *k, const vk_state *state, vk_shader *vs, vk_
 /* the pipeline of a key; flags VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT asks the pipeline cache alone */
 static VkResult pipe_create_kind(const pipe_key *k, VkPipelineLayout layout, VkPipelineCreateFlags flags, VkPipeline *out, uint64_t frame, int synchronous, int part) {
     vk_shader *vs = k->vs, *fs = k->fs; VkPipeline p = VK_NULL_HANDLE;
+    VkShaderModule vertex = vk_vs_module_for(vs, fs, !(flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT));
+    if (!vertex) { *out = VK_NULL_HANDLE; return VK_PIPELINE_COMPILE_REQUIRED; }
     VkPipelineShaderStageCreateInfo st[2] = {
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vs->mod, .pName = "main"},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main"},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs ? fs->mod : VK_NULL_HANDLE, .pName = "main"}};
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup[2] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, .requiredSubgroupSize = vs->required_subgroup_size},
@@ -4042,6 +4047,16 @@ static vk_lend pipe_publish(pipe_ent *e, VkResult r, VkPipeline p, uint64_t dt) 
     pthread_cond_broadcast(&g_pq_cv);
     pthread_mutex_unlock(&g_pq_mu);
     return lend;
+}
+/* Migration has a warm driver cache but deliberately no trusted completion bits. Resolve hits
+ * before replay starts, rather than putting ready work in a queue that demand must join/take over.
+ * This is cache-only: changed/missing modules and any probe failure stay on the ordinary workers. */
+static int pipe_prewarm_cached(pipe_ent *e) {
+    VkPipeline p;
+    if (pipe_create(&e->k, e->layout, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, &p, 0, 0))
+        return 0;
+    pipe_publish(e, VK_SUCCESS, p, 0);
+    return 1;
 }
 static int pipe_pending(int state) { return state == PE_QUEUED || state == PE_BUILDING; }
 /* Remove a queued entry to build it on the walk. An in-flight build is joined, never duplicated or overwritten. */
@@ -4305,6 +4320,7 @@ void vk_pipeline_prewarm(void) {
     const char *cache = vk_pcache_current_path();
     if (cache) snprintf(g_pw_path, sizeof g_pw_path, "%s.pso-state", cache);
     g_pw_started = host_now_ns();
+    unsigned cache_hits = 0;
     pso_restore();
     pipe_ent *head = NULL, *tail = NULL;
     if (records && g_pw_total > g_pw_completed && compile_threads()) {
@@ -4321,11 +4337,13 @@ void vk_pipeline_prewarm(void) {
             e->k = k; e->layout = vk_layout_of(k.vs, k.fs); e->list_index = i+1;
             e->capture = r->capture; e->predicted = 1; /* first demand must build/join, never skip a formerly cached draw */
             nvn_hm_put(&g_pipes, &k, e);
+            if (V.has_cache_control && (vk_pcache_seeded() || vk_pcache_loaded_path()) &&
+                pipe_prewarm_cached(e)) { cache_hits++; continue; }
             if (tail) tail->next = e; else head = e; tail = e;
         }
     }
     free(records);
-    if (path) LOGV("[pso-prewarm] list=%s resumed=%u/%u missing=%u startup_ms=%.1f; background_worker_limit=1, demand first", path, g_pw_completed, g_pw_total, g_pw_missing, (host_now_ns()-g_pw_started)/1e6);
+    if (path) LOGV("[pso-prewarm] list=%s resumed=%u/%u missing=%u startup_ms=%.1f; cache_hits=%u background_worker_limit=1, demand first", path, g_pw_completed-cache_hits, g_pw_total, g_pw_missing, (host_now_ns()-g_pw_started)/1e6, cache_hits);
     pthread_mutex_lock(&g_pq_mu);
     g_pw_head = head; g_pw_tail = tail;
     atomic_store_explicit(&g_pso_warming, head != NULL, memory_order_relaxed);
@@ -4495,6 +4513,33 @@ static void support_fill(uint8_t *d, uint32_t w, uint32_t h) {   /* Ryujinx Supp
     for (int i = 0; i < 73; i++) { float one = 1; memcpy(d + 192 + 16 * i, &one, 4); }
 }
 typedef struct { VkDescriptorBufferInfo b; VkDescriptorImageInfo i; VkBufferView t; } dinfo;
+/* Vulkan steps descriptor elements by their native type, never dinfo's stride.
+   Array writes use bounded stack scratch; singleton writes keep their pointers. */
+enum { DINFO_BATCH = 32 };
+typedef union {
+    VkDescriptorBufferInfo b[DINFO_BATCH];
+    VkDescriptorImageInfo i[DINFO_BATCH];
+    VkBufferView t[DINFO_BATCH];
+} dinfo_scratch;
+static VkWriteDescriptorSet dinfo_write(VkDescriptorSet set, const vk_bind *b, const dinfo *in,
+                                        uint32_t first, dinfo_scratch *scratch) {
+    uint32_t count = MINV(b->count - first, DINFO_BATCH);
+    VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet=set,.dstBinding=b->binding,.dstArrayElement=first,.descriptorCount=count,
+        .descriptorType=(VkDescriptorType)b->dtype};
+    in += first;
+    if (b->dtype == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || b->dtype == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
+        w.pBufferInfo = &in->b;
+        if (count > 1) { for (uint32_t e=0;e<count;e++) scratch->b[e]=in[e].b; w.pBufferInfo=scratch->b; }
+    } else if (b->dtype == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || b->dtype == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) {
+        w.pTexelBufferView = &in->t;
+        if (count > 1) { for (uint32_t e=0;e<count;e++) scratch->t[e]=in[e].t; w.pTexelBufferView=scratch->t; }
+    } else {
+        w.pImageInfo = &in->i;
+        if (count > 1) { for (uint32_t e=0;e<count;e++) scratch->i[e]=in[e].i; w.pImageInfo=scratch->i; }
+    }
+    return w;
+}
 static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out, int storage, int rw, uint64_t extent, vk_record_descriptor *record) {
     VkBuffer b; uint64_t off, avail; uint32_t reason = 0;
     if (!addr || !vk_resolve_for(addr, 1, &b, &off, &avail, VK_LOOKUP_UBO)) return 0;
@@ -5054,12 +5099,20 @@ static inline __attribute__((always_inline)) int bind_stage_body(VkCommandBuffer
         /* Writes are only consumed on a cache miss; hits need only the resolved infos (also used by pass dumps). */
         static VkWriteDescriptorSet *w; static size_t capw;
         if ((size_t)sh->nb > capw) { capw = (size_t)sh->nb + 16; w = realloc(w, capw * sizeof *w); }
+        uint32_t nw=0;
         for (int i = 0, kk = 0; i < sh->nb; i++) {
             const vk_bind *b = &sh->b[i]; dinfo *in = &info[kk]; kk += b->count;
-            w[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = b->binding, .descriptorCount = b->count, .descriptorType = (VkDescriptorType)b->dtype,
-                .pBufferInfo = &in->b, .pImageInfo = &in->i, .pTexelBufferView = &in->t};
+            if (b->count == 1) {
+                w[nw++] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet=set,.dstBinding=b->binding,.descriptorCount=1,.descriptorType=(VkDescriptorType)b->dtype,
+                    .pBufferInfo=&in->b,.pImageInfo=&in->i,.pTexelBufferView=&in->t};
+            } else for (uint32_t first=0;first<b->count;first+=DINFO_BATCH) {
+                dinfo_scratch scratch;
+                VkWriteDescriptorSet write=dinfo_write(set,b,in,first,&scratch);
+                vkUpdateDescriptorSets(V.dev,1,&write,0,NULL);
+            }
         }
-        vkUpdateDescriptorSets(V.dev, (uint32_t)sh->nb, w, 0, NULL);
+        if (nw) vkUpdateDescriptorSets(V.dev,nw,w,0,NULL);
         g_dsc[slot].sub = sub; g_dsc[slot].hash[0] = h[0]; g_dsc[slot].hash[1] = h[1]; g_dsc[slot].dsl = sh->dsl; g_dsc[slot].n = total; g_dsc[slot].set = set;
         g_stat_sets_new++;
     }
@@ -5072,11 +5125,11 @@ static inline __attribute__((always_inline)) int bind_stage_body(VkCommandBuffer
                 if (b->dtype == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || b->dtype == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
                     for (int e = 0; e < b->count; e++)
                         if (in[e].i.imageView == replay_source) in[e].i.imageView = vk_fg_canvas_view();
-                VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                    .dstSet=replay_set, .dstBinding=b->binding, .descriptorCount=b->count,
-                    .descriptorType=(VkDescriptorType)b->dtype, .pBufferInfo=&in->b,
-                    .pImageInfo=&in->i, .pTexelBufferView=&in->t};
-                vkUpdateDescriptorSets(V.dev,1,&write,0,NULL);
+                for (uint32_t element=0;element<b->count;element+=DINFO_BATCH) {
+                    dinfo_scratch scratch;
+                    VkWriteDescriptorSet write=dinfo_write(replay_set,b,in,element,&scratch);
+                    vkUpdateDescriptorSets(V.dev,1,&write,0,NULL);
+                }
             }
             FGX.record->final = 2; /* exact canvas input was replaced, not a shader-name-only guess */
         }
@@ -5084,12 +5137,12 @@ static inline __attribute__((always_inline)) int bind_stage_body(VkCommandBuffer
                 atomic_load_explicit(&vk_fg_terminal_owned_active,memory_order_relaxed)) {
             for (int i=0,first=0;i<sh->nb;i++) {
                 const vk_bind *b=&sh->b[i]; dinfo *in=&info[first]; first+=b->count;
-                VkWriteDescriptorSet write={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                    .dstBinding=b->binding,.descriptorCount=b->count,
-                    .descriptorType=(VkDescriptorType)b->dtype,.pBufferInfo=&in->b,
-                    .pImageInfo=&in->i,.pTexelBufferView=&in->t};
-                if (!vk_fg_terminal_owned_binding(set_index,sh->dsl,&write,b->rw))
-                    vk_fg_terminal_owned_fail();
+                for (uint32_t element=0;element<b->count;element+=DINFO_BATCH) {
+                    dinfo_scratch scratch;
+                    VkWriteDescriptorSet write=dinfo_write(VK_NULL_HANDLE,b,in,element,&scratch);
+                    if (!vk_fg_terminal_owned_binding(set_index,sh->dsl,&write,b->rw))
+                        vk_fg_terminal_owned_fail();
+                }
             }
         }
         FGX.record->sets[set_index] = replay_set;
@@ -6969,6 +7022,10 @@ static int g_pres_trace; /* initialized before the presenter thread starts */
 static int g_fg_job_trace; /* logging only; default off, same setting in both ABBA arms */
 #ifdef __ANDROID__
 static int g_pres_async_retire; /* exact opt-in, immutable before presenter startup */
+static int g_pres_slack_on;
+static runtime_present_slack_counts g_pres_slack_counts; /* presenter only */
+static _Atomic uint64_t g_pres_slack_intervals[4]; /* callbacks -> presenter report */
+static _Atomic uint64_t g_pres_slack_display_generation; /* display0 only; old/moved windows become unknown */
 #endif
 static int g_pres_slot_diag; /* FRAMEGEN_DIAG only; no extra clocks/stores in ordinary play */
 static int g_pres_timeline;
@@ -7685,6 +7742,25 @@ static void pres_predict_feedback(pres_buf *b, unsigned path, uint64_t ready_ns,
         b->ready_ns - release + preparation_ns, allowance_ns);
     b->prediction_done = 1;
 }
+/* Lock-free reservation event publication. The existing reservation owner is
+ * the sole writer (not the compositor callback); lifetime totals never reset
+ * at the300-frame diagnostic boundary. Independent counts need no seqlock. */
+static _Atomic uint64_t g_reservation_late, g_reservation_skipped;
+_Static_assert(ATOMIC_LLONG_LOCK_FREE == 2 && ATOMIC_LONG_LOCK_FREE == 2,
+    "reservation feedback requires lock-free64-bit stores");
+static void pres_slot_feedback(int late, uint64_t skipped) {
+    static uint64_t total_late, total_skipped;
+    if (late) atomic_store_explicit(&g_reservation_late, ++total_late, memory_order_relaxed);
+    if (skipped) {
+        total_skipped += skipped;
+        atomic_store_explicit(&g_reservation_skipped, total_skipped, memory_order_relaxed);
+    }
+}
+runtime_present_slot_events runtime_android_present_slot_events(void) {
+    return (runtime_present_slot_events){
+        .late=atomic_load_explicit(&g_reservation_late, memory_order_relaxed),
+        .skipped=atomic_load_explicit(&g_reservation_skipped, memory_order_relaxed)};
+}
 /* This snapshot never waits for a callback. Reserve before enqueue so any
  * producer scheduling cost remains before timeline handoff, not presenter
  * delay. Only the presenter may block on the display clock. */
@@ -7747,6 +7823,7 @@ static void pres_slot_reserve(pres_buf *b, double requested_period) {
         logged = 1;
     }
     uint64_t delay = now > slot.desired_ns ? now - slot.desired_ns : 0;
+    pres_slot_feedback(delay != 0, slot.skipped);
     late += delay != 0; skipped += slot.skipped; if (delay > worst_late) worst_late = delay;
     if (++count % 300 == 0) {
         LOGV("window present slots, last 300 reservations: %llu late when reserved, worst %.3f ms; %llu whole phase slots skipped (not scanout measurements)",
@@ -8090,6 +8167,59 @@ static vk_present_fence_reason pres_display_query(int fd, uint64_t *display, int
     return vk_present_fence_decode(&info, fences, VK_PRESENT_FENCE_CHILDREN, display);
 }
 static void pres_display_close(int fd, void *context) { (void)context; close(fd); }
+/* Called under the EXISTING fence-observer mutex, before cadence inserts this
+ * result. Reuse its adjacent-ID history; never add a lock or callback-order pair. */
+static void pres_slack_fence(const vk_present_cadence *cadence, vk_present_cadence_sample sample) {
+    const vk_present_cadence_sample *slot=&cadence->history[sample.id%VK_PRESENT_CADENCE_HISTORY];
+    if (slot->id>=sample.id) return;
+    for (unsigned next=0;next<2;next++) {
+        if ((!next && sample.id<=1) || (next && sample.id==UINT64_MAX)) continue;
+        uint64_t id=next ? sample.id+1:sample.id-1;
+        const vk_present_cadence_sample *other=&cadence->history[id%VK_PRESENT_CADENCE_HISTORY];
+        if (other->id!=id) continue;
+        const vk_present_cadence_sample *a=next ? &sample:other, *b=next ? other:&sample;
+        unsigned kind=3;
+        if (a->generation==atomic_load_explicit(&g_pres_slack_display_generation,memory_order_relaxed) &&
+            a->generation==b->generation && a->refresh_ns==b->refresh_ns &&
+            a->display_ns && b->display_ns>a->display_ns)
+            kind=runtime_present_slack_interval(b->display_ns-a->display_ns,b->refresh_ns);
+        atomic_fetch_add_explicit(&g_pres_slack_intervals[kind],1,memory_order_relaxed);
+    }
+}
+static runtime_present_slack_result pres_slack_prepare(const pres_buf *b) {
+    atomic_store_explicit(&g_pres_slack_display_generation,b->timeline_display==0 ? b->generation:0,memory_order_relaxed);
+    runtime_present_timelines snapshot;
+    unsigned reason;
+    if (!runtime_android_present_slack_snapshot(&snapshot,&reason))
+        return (runtime_present_slack_result){.reason=reason};
+    return runtime_present_slack_match(&snapshot,b->desired_ns,b->refresh_ns,
+        b->timeline_display,host_now_ns());
+}
+static void pres_slack_record(runtime_present_slack_result result,uint64_t apply_ns) {
+    runtime_present_slack_counts report;
+    if (!runtime_present_slack_record(&g_pres_slack_counts,result,apply_ns,&report)) return;
+    uint64_t intervals[4];
+    for (unsigned i=0;i<4;i++) intervals[i]=atomic_exchange_explicit(&g_pres_slack_intervals[i],0,memory_order_relaxed);
+    uint64_t known=report.presents-report.buckets[RUNTIME_PRESENT_SLACK_UNKNOWN];
+    LOGV("[present-slack] last300 applies: deadline-ms [<0,0-4,4-8,8-12,12-16,16-24,24-33,>=33,unknown]=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu infeasible=%llu deadline/expected-minus-apply-mean-ms=%.3f/%.3f; fence-refresh [1,2,3+,unknown]=%llu/%llu/%llu/%llu (adjacent transaction IDs; async fence window, not scanout; display0 only); unknown-reasons [no-snapshot,stale,before-first,horizon,tolerance,empty,racing,period,display,invalid]=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu stale-max-refreshes=%u horizon-excess-refresh [1,2,3+]=%llu/%llu/%llu",
+        (unsigned long long)report.buckets[0],(unsigned long long)report.buckets[1],
+        (unsigned long long)report.buckets[2],(unsigned long long)report.buckets[3],
+        (unsigned long long)report.buckets[4],(unsigned long long)report.buckets[5],
+        (unsigned long long)report.buckets[6],(unsigned long long)report.buckets[7],
+        (unsigned long long)report.buckets[8],(unsigned long long)report.infeasible,
+        known ? report.deadline_sum_ns/(double)known/1e6:0,
+        known ? report.expected_sum_ns/(double)known/1e6:0,
+        (unsigned long long)intervals[0],(unsigned long long)intervals[1],
+        (unsigned long long)intervals[2],(unsigned long long)intervals[3],
+        (unsigned long long)report.unknown_reasons[0],(unsigned long long)report.unknown_reasons[1],
+        (unsigned long long)report.unknown_reasons[2],(unsigned long long)report.unknown_reasons[3],
+        (unsigned long long)report.unknown_reasons[4],(unsigned long long)report.unknown_reasons[5],
+        (unsigned long long)report.unknown_reasons[6],(unsigned long long)report.unknown_reasons[7],
+        (unsigned long long)report.unknown_reasons[8],(unsigned long long)report.unknown_reasons[9],
+        (unsigned)RUNTIME_PRESENT_SLACK_MAX_AGE_REFRESHES,
+        (unsigned long long)report.horizon[0],(unsigned long long)report.horizon[1],
+        (unsigned long long)report.horizon[2]);
+}
 static void pres_display_result(const vk_present_fence_entry *entry, vk_present_fence_reason reason,
         uint64_t display, void *context) {
     pres_complete *c = context;
@@ -8107,6 +8237,7 @@ static void pres_display_result(const vk_present_fence_entry *entry, vk_present_
         int hybrid=runtime_fps_hybrid_selected();
         uint64_t previous_bins[6];
         if (hybrid) memcpy(previous_bins,c->cadence.counts.bins,sizeof previous_bins);
+        if (g_pres_slack_on) pres_slack_fence(&c->cadence,sample);
         vk_present_cadence_result(&c->cadence, sample);
         vk_present_cadence_counts *n = &c->cadence.counts;
         if (hybrid) {
@@ -8273,7 +8404,12 @@ static fg_adaptive_present_result pres_transaction(ASurfaceTransaction *tx, pres
     /* JOB_TRACE rows / LATTICE or EARLY_APPLY counters only; no decision reads this clock. */
     uint64_t latch_apply_ns=current && current->adaptive_epoch && current->adaptive_slots &&
         (g_fg_job_trace || pres_latch_enabled() || pres_early_enabled()) ? host_now_ns() : 0;
+    int slack_observe=g_pres_slack_on && current && !current->generated && !current->adaptive_epoch;
+    runtime_present_slack_result slack_entry={0};
+    if (slack_observe) slack_entry=pres_slack_prepare(current);
+    uint64_t slack_apply_ns=slack_observe ? host_now_ns():0;
     ASurfaceTransaction_apply(tx);
+    if (slack_observe) pres_slack_record(slack_entry,slack_apply_ns);
     if (current && current->adaptive_epoch) {
         uint64_t publication_ns=host_now_ns();
         pres_slots_published_locked(current,publication_ns,c->retire_token);
@@ -9336,7 +9472,8 @@ static void *presenter(void *arg) {
                     ARect src = {0, 0, (int32_t)g_ahb[i].w, (int32_t)g_ahb[i].h};
                     ARect dst = {0, 0, (int32_t)pw, (int32_t)ph};
                     if (g_pres_guest_output) {
-                        vk_present_rect fit=g_guest_extent_cached ? b->guest_fit : vk_present_guest_fit(b->w,b->h,pw,ph);
+                        vk_present_rect fit=vk_present_guest_display(g_guest_extent_cached ? b->guest_fit :
+                            vk_present_guest_fit(b->w,b->h,pw,ph),pw,ph);
                         dst=(ARect){fit.x,fit.y,fit.x+(int32_t)fit.w,fit.y+(int32_t)fit.h};
                     }
                     int use_timeline=g_pres_timeline && b->timeline_role && b->display_timeline.vsync_id>=0 &&
@@ -9646,7 +9783,8 @@ static void present_generated(const tex_t *t, vk_tex *x, int srgb, const pres_bu
     if (g_pres_guest_output) {
         dw=(int32_t)real->guest_fit.w; dh=(int32_t)real->guest_fit.h; dx=dy=0;
         if (ow==real->guest_window.w && oh==real->guest_window.h) {
-            dx=real->guest_fit.x; dy=real->guest_fit.y;
+            vk_present_rect shown=vk_present_guest_display(real->guest_fit,ow,oh);
+            dx=shown.x; dy=shown.y; dw=(int32_t)shown.w; dh=(int32_t)shown.h;
         }
     } else {
         vk_present_rect fit=vk_present_fit_shown(w,h,pres_shown_aspect(),ow,oh);
@@ -9686,15 +9824,9 @@ static void present_generated(const tex_t *t, vk_tex *x, int srgb, const pres_bu
         }
         if (!extent.w || !extent.h) { output_ok=0; goto generated_enqueue; }
         ow=extent.w; oh=extent.h;
-        if (g_guest_extent_cached) {
-            dw=(int32_t)real->guest_fit.w; dh=(int32_t)real->guest_fit.h;
-            dx=real->guest_fit.x; dy=real->guest_fit.y;
-        } else {
-            uint32_t sw=vk_present_shown_width(w,h,pres_shown_aspect());
-            double sc=fmin(1.0,fmin((double)ow/sw,(double)oh/h));
-            dw=(int32_t)(sw*sc+0.5); dh=(int32_t)(h*sc+0.5);
-            dx=((int32_t)ow-dw)/2; dy=((int32_t)oh-dh)/2;
-        }
+        vk_present_rect shown=vk_present_guest_display(g_guest_extent_cached ? real->guest_fit :
+            vk_present_guest_fit(vk_present_shown_width(w,h,pres_shown_aspect()),h,ow,oh),ow,oh);
+        dw=(int32_t)shown.w; dh=(int32_t)shown.h; dx=shown.x; dy=shown.y;
     }
     if (!pres_image(ow,oh,srgb?VK_FORMAT_R8G8B8A8_SRGB:VK_FORMAT_R8G8B8A8_UNORM) ||
         !pres_alloc(b,(VkDeviceSize)ow*oh*4)) {
@@ -9965,6 +10097,8 @@ static void present_window(const tex_t *t, double period, const int crop[4]) {
         g_guest_extent_diag=e && !strcmp(e,"1");
         e=getenv("TOTK_GUEST_EXTENT_CACHE"); g_guest_extent_cached=!(e && !strcmp(e,"0"));
 #ifdef __ANDROID__
+        g_pres_slack_on=runtime_android_present_slack_active() && !vk_fg_enabled() &&
+            !runtime_fps_hybrid_selected();
         if (vk_fg_locked() && runtime_android_present_timeline_active()) {
             g_pres_set_timeline=(void (*)(ASurfaceTransaction *,int64_t))
                 dlsym(RTLD_DEFAULT,"ASurfaceTransaction_setFrameTimeline");
@@ -10059,7 +10193,10 @@ static void present_window(const tex_t *t, double period, const int crop[4]) {
     int32_t dw, dh, dx, dy;
     if (g_pres_guest_output) {
         dw=(int32_t)guest_fit.w; dh=(int32_t)guest_fit.h; dx=dy=0;
-        if (ow==pw && oh==ph) { dx=guest_fit.x; dy=guest_fit.y; }
+        if (ow==pw && oh==ph) {
+            vk_present_rect shown=vk_present_guest_display(guest_fit,pw,ph);
+            dx=shown.x; dy=shown.y; dw=(int32_t)shown.w; dh=(int32_t)shown.h;
+        }
     } else {
         vk_present_rect fit = vk_present_fit_shown(w, h, pres_shown_aspect(), ow, oh);
         dw = (int32_t)fit.w; dh = (int32_t)fit.h; dx = fit.x; dy = fit.y;
@@ -10105,8 +10242,8 @@ static void present_window(const tex_t *t, double period, const int crop[4]) {
 #endif
     if (g_pres_guest_output && (ow!=pw || oh!=ph)) {
         ow=pw; oh=ph;
-        dw=(int32_t)guest_fit.w; dh=(int32_t)guest_fit.h;
-        dx=guest_fit.x; dy=guest_fit.y;
+        vk_present_rect shown=vk_present_guest_display(guest_fit,pw,ph);
+        dw=(int32_t)shown.w; dh=(int32_t)shown.h; dx=shown.x; dy=shown.y;
     }
     VkFormat of = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
     if (!pres_image(ow, oh, of)) goto cancel;

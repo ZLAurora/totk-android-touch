@@ -3,6 +3,7 @@
 #pragma once
 #include <stdint.h>
 #include "present_timeline.h"
+#include "present_slack.h"
 /* Period multiplication and callback timestamps can round differently. Treat
  * sub-quarter-refresh error as the same physical slot, not a new refresh. */
 static inline int runtime_present_slot_reached(uint64_t frame_ns, uint64_t target_ns, uint64_t refresh_ns) {
@@ -94,12 +95,29 @@ typedef struct {
     uint64_t effective_ns, nominal_ns, callback_measured_ns, fence_measured_ns;
     unsigned callback_calibrated, fence_calibrated;
 } runtime_display_period_observation;
+/* Coherent producer-only publication. Flags preserve the existing fixed-slot
+ * and auto40 clock admission; epoch is the physical/lifecycle generation. */
+enum {
+    RUNTIME_DISPLAY_LOCK_FIXED = 1u, RUNTIME_DISPLAY_LOCK_AUTO = 2u,
+    RUNTIME_DISPLAY_LOCK_OBSERVED = 4u, RUNTIME_DISPLAY_LOCK_CALLBACK = 8u,
+    RUNTIME_DISPLAY_LOCK_FENCE = 16u
+};
+typedef struct {
+    uint64_t effective_ns, nominal_ns, frame_ns, refresh_frame_ns, epoch;
+    unsigned flags;
+} runtime_display_lock_observation;
+/* Independent monotonic counters, not one coherent timestamped observation.
+ * Reservation owner is the only writer; producer snapshots never wait. */
+typedef struct { uint64_t late, skipped; } runtime_present_slot_events;
 #if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
 int runtime_android_present_clock(uint64_t *frame_ns, uint64_t *refresh_ns);
 /* Opt-in API33 admission is independent of snapshot availability. Snapshots are
  * copied by value, never retain callback data, and never wait for a callback. */
 int runtime_android_present_timeline_active(void);
 int runtime_android_present_timelines(runtime_present_timelines *out);
+/* Logging-only, independent admission; one bounded lock-free read, no retry. */
+int runtime_android_present_slack_active(void);
+int runtime_android_present_slack_snapshot(runtime_present_timelines *out, unsigned *reason);
 /* Native getInstance() observes the default internal display (logical ID0).
  * Unknown/unadmitted bindings return -1, never permission to tag other displays. */
 int runtime_android_present_timeline_display_id(void);
@@ -119,6 +137,11 @@ int runtime_android_adaptive_slot_timelines(runtime_present_timelines *out);
 uint64_t runtime_android_display_period(unsigned interval);
 /* Copies the values above under the display mutex; never waits for a callback. */
 int runtime_android_display_period_observe(runtime_display_period_observation *out);
+/* One bounded atomic snapshot attempt, no mutex/wait/retry. A concurrent
+ * publication returns unavailable and leaves out untouched. Auto freshness is
+ * checked against the producer's CLOCK_MONOTONIC timestamp. */
+int runtime_android_display_lock_clock(runtime_display_lock_observation *out, uint64_t now_ns);
+runtime_present_slot_events runtime_android_present_slot_events(void);
 /* Current-transaction AHB present-fence timestamp; zero/missing is not a sample. */
 void runtime_android_display_presented(uint64_t display_ns);
 void runtime_android_present_wait(uint64_t target_ns);
@@ -133,6 +156,10 @@ static inline int runtime_android_present_clock(uint64_t *frame_ns, uint64_t *re
 }
 static inline int runtime_android_present_timeline_active(void) { return 0; }
 static inline int runtime_android_present_timelines(runtime_present_timelines *out) { (void)out; return 0; }
+static inline int runtime_android_present_slack_active(void) { return 0; }
+static inline int runtime_android_present_slack_snapshot(runtime_present_timelines *out, unsigned *reason) {
+    (void)out; *reason=RUNTIME_PRESENT_SLACK_NO_SNAPSHOT; return 0;
+}
 static inline int runtime_android_present_timeline_display_id(void) { return -1; }
 static inline int runtime_android_adaptive_slots_requested(void) { return 0; }
 static inline int runtime_android_adaptive_slots_active(void) { return 0; }
@@ -140,6 +167,12 @@ static inline int runtime_android_adaptive_slots_display_id(void) { return -1; }
 static inline int runtime_android_adaptive_slot_timelines(runtime_present_timelines *out) { (void)out; return 0; }
 static inline uint64_t runtime_android_display_period(unsigned interval) { (void)interval; return 0; }
 static inline int runtime_android_display_period_observe(runtime_display_period_observation *out) { (void)out; return 0; }
+static inline int runtime_android_display_lock_clock(runtime_display_lock_observation *out, uint64_t now_ns) {
+    (void)out; (void)now_ns; return 0;
+}
+static inline runtime_present_slot_events runtime_android_present_slot_events(void) {
+    return (runtime_present_slot_events){0};
+}
 static inline void runtime_android_display_presented(uint64_t display_ns) { (void)display_ns; }
 static inline void runtime_android_present_wait(uint64_t target_ns) { (void)target_ns; }
 static inline void runtime_android_present_credit(int delta) { (void)delta; }

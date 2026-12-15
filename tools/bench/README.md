@@ -17,6 +17,47 @@ cluster: a `su -c` per command costs the device a su session and, with Magisk, a
 Common options: `-s <serial>` (adb serial), `--device <label>` (a short name used in file names, e.g. `thor`),
 `--package` (default `com.aure.totk`), `--game-dir` (default `/data/user/0/<package>/files/game`).
 
+**Frame-timeline observer warning:** prefer `TOTK_FRAME_TIMELINE=0` for final tail/performance
+acceptance unless its presence is identical in both arms. It adds per-frame work when on and remains
+a coarse per-frame attribution diagnostic, not a general tail-safety guarantee.
+Measured **AYN Thor, 30-fps standing, 20-minute launches**: ordinary walk CPU was about
+**15.7 ms/frame off**, **20.4 ms old-on (+29.6%)**, and **15.5 / 15.7 ms new-on
+(−1.3% / +0.3%, within noise)**. New-off was **−0.4% / −0.8% versus the measured main
+baseline**, also within noise. Observed game-present intervals **≥60 / ≥80 ms** per 20 minutes
+were **20 / 11 old-on**, versus **1 / 0 and 4 / 0 new-on**. Conservative sample loss was
+**≤0.07% of producer-update attempts**, not a lost-frame fraction; missing evidence can hide intervals.
+Walk CPU uses medians of ordinary 300-frame block means, not per-frame medians.
+
+The first run's pre-set ordinary >50 ms counter gate failed (new-on **37 and 63 per 20 minutes**,
+off **19–37**, old-on **68**). The eight-launch paired follow-up **CLEARED** the rewritten diagnostic
+for no material added >50 ms frames on this **AYN Thor, one Hateno scene, standing only, 30-fps cap**:
+ON **31.43, 10.10, 22.44, 30.30** (mean **23.57**) versus OFF **21.32, 39.27, 33.67, 35.92**
+(mean **32.55**) per 20 minutes; adjacent ON-minus-OFF **+10.10, −29.17, −11.23, −5.62**.
+The frozen rule required ON-minus-OFF mean ≤10 frames/20 minutes, ON mean ≤1.30×OFF mean,
+not all four pair differences positive, and at most one ON value above the OFF maximum; all passed.
+Equal-launch walk-CPU overhead was **+0.19%**. The first run's single high launch is consistent with
+launch-to-launch variation, not a demonstrated diagnostic effect; fixed order and small samples do
+not establish causality or generalize beyond this device/scene/standing/cap.
+Ordinary-counter rates use complete-report exposure estimates from rounded FPS; timeline intervals
+use exact 20-minute windows, a different measure. Old-on results have **suspect worst-frame figures
+and about 30% inflated walk CPU**; do not use them as default-off player-performance baselines.
+Sources: `.scratch/perf/frame-timeline-fix/thor/report.md` and `thor-pairs/report.md` in that directory,
+old/main `8bbbce5` versus rewritten `8dc331f`, before replay onto current main, not integrated-head evidence.
+
+The replacement tries ring ownership once (including fence metadata), counts dropped producer
+updates and skipped/busy snapshots in the periodic summary, and never waits on the diagnostic ring.
+Timeline-only recorder elapsed accounting is now `rec_wall_ns` once per walk, reusing existing
+clocks; S/P/O estimates require explicit `TOTK_VK_REC_PROFILE=1` and its separate overhead.
+The new coarse walk and assembled-slot accounting bodies are enabled-only; with timeline off, each
+site does at most one cached flag check and no new timer/counter work. Existing native timing remains.
+Losses can bias individual stages and interval grouping; `missing=0` is not complete coverage, and
+cumulative dropped/busy attempts are not window-local lost-frame counts.
+Retain loss/coverage lines with every diagnostic report. See `games/totk/android/DEBUGGING.md`,
+“Frame critical-path timeline”, for field semantics. For future observer-cost checks, use matched
+restart arms old-off / new-off / old-on / new-on with the same standing scene and independent walk
+measurements, not the timeline's own counters alone; host microbenchmarks cannot clear device tails.
+
+
 | Script | Use |
 |---|---|
 | `bench_input.sh -s <serial> [--event /dev/input/eventN] [--display <id>] <action>` | `press <A\|B\|X\|Y\|L\|R\|PLUS\|MINUS\|UP\|DOWN\|LEFT\|RIGHT> [ms]`, `rstick <x> [y]` (`rstick 0` releases), `shot <file>`, `log`, `detect`, `freqs` (the frequency limits as one line: `cpuN=<cpus>:<scaling_min>:<scaling_max>:<cpuinfo_max>` kHz per cpufreq policy, `gpu_maxclk`, `gpu_freqs`, `gpu_devfreq_max`, GPU power levels). Auto-detects the controller node (`getevent -p`: ABS_Z/ABS_RZ + BTN_SOUTH) and the first display (`dumpsys SurfaceFlinger --display-id`). |
@@ -27,8 +68,8 @@ Common options: `-s <serial>` (adb serial), `--device <label>` (a short name use
 | `sampler.py -s <serial> --device <label> --out <dir> [--duration S]` | Every 3 s: newest frame, max CPU/GPU zone temperature, cooling states, GPU `thermal_pwrlevel`/clock/`max_gpuclk`, cpufreq `scaling_max/cpuinfo_max`, MemAvailable, the game's VmRSS / VmSwap / RssShmem, its kgsl memory (`/sys/class/kgsl/kgsl/proc/<pid>/{kernel,gpumem_mapped,imported_mem}`; falls back to legacy `imported`), PSI cpu / memory some / full avg10 and kswapd CPU % → `<dir>/samples-<label>.txt` (values a device lacks stay empty → null). Stops on Ctrl-C / SIGTERM / `--duration` and removes its device loop. |
 | `collect.sh -s <serial> --device <label> --out <dir> [--mark]` | `--mark`: dmesg marker (after the scene settles). Default: pulls `logs/<label>.log`, `logs/<label>-dmesg.txt` (from the marker), `settings-<label>.env`, `facts-<label>.txt` (model, SoC, GPU, Android, displays, app version, APK sha256, serial hash), warns about a developer `totk.env`, prints the GPU-fault check. Exit 3 when there is no `totk.log`. |
 | `analyze.py <dir> [--json <file>] [--name <name>] [--commit <sha>] [--meta <json>] [--arms]` | Per device × scene: the 300-frame windows that started after the stick was pushed and ended before it was released (end frame in `[F0+600, F1]`), thermal state over each pan, the frequency limits of each pan and whether they stayed put (`freq_stable`), each device's frequency signature, a results table and caveats; `--json` writes schema `totk-android-benchmark/1`. `--arms`: each window goes to the live-switch generation that covered it whole and that generation's arm (windows straddling a change are dropped); per arm pooled metrics, per block metrics and the same-arm spread (`ab` in the JSON). With the sampler's memory fields, each window, run and arm also gets `memory`: MemAvailable minimum and the maxima of the rest. |
-| `compare.py <reference.json> <new.json>` | Per device × scene: fps mean/min, p50 median, p95 max, worst frame, GPU ms mean, long ≥45 ms, >50 ms, max temperatures, with deltas and verdicts (thresholds in `compare.py --help`); labels each device pair by frequency signature: match / reference only / NOT COMPARABLE; warns when `settings_env` or cpufreq caps differ or caps changed during a run. Exit 1 if a scene with a matching signature is worse. |
-| `abtest.py <ab.json> [--ref A]` | In-session arms: pooled and same-direction ABBA paired deltas, per-direction deltas, sign agreement, exact sign p-value, tolerance and informational spread. Better/worse requires both deltas beyond tolerance plus unanimous signs (or p < 0.05 with ≥6 pairs) and both directions. Distinct restart mode: `--restart-quartet O1.json B1.json B2.json O2.json --ref O` (see below). Exit 1 if an arm is worse. |
+| `compare.py <reference.json> <new.json> [--expected-difference SWITCH:REFERENCE:NEW]` | Per device × scene: metric deltas/verdicts, and signature match / reference only / NOT COMPARABLE. An explicit one-switch on/off treatment must match exactly; other signature admission stays strict. Exit 1 if a scene with a matching comparison signature is worse. |
+| `abtest.py <ab.json> [--ref A]` | In-session arms: pooled and same-direction ABBA paired deltas, per-direction deltas, sign agreement, exact sign p-value, tolerance and informational spread. Better/worse requires both deltas beyond tolerance plus unanimous signs (or p < 0.05 with ≥6 pairs) and both directions. Independent restart mode: `--restart-quartet` supports N ≥ 2 adjacent session pairs, `--restart-order` and `--expected-difference` (see below). Exit 1 if an arm is worse. |
 | `ledger.py add <result.json> --commit <sha> --apk <apk> --profile <text> [--note ...]` | Append a run to `docs/benchmarks/ledger.jsonl` (+ `docs/benchmarks/runs/<run-id>/<device>.json`), tied to the clean commit the APK was built from (its `assets/build.txt`); compared with the baseline of its frequency signature, or, for a signature seen for the first time (with stable caps), recorded as that signature's NEW baseline (`docs/benchmarks/baselines/<device>/<signature>.json`, pinned, indexed); re-renders `docs/benchmarks/LEDGER.md`. Also `render`, `show <run-id>`, `compare <run-id> <run-id>`. |
 | `check_baselines.py` | Fails if a baseline file (`docs/benchmarks/baseline-*`, `docs/benchmarks/baselines/**`) differs from `docs/benchmarks/BASELINES.sha256` or is unpinned, or `docs/benchmarks/baselines/index.json` is inconsistent (also run by `tests/test_bench_tools.py`). |
 
@@ -112,34 +153,70 @@ estimate for missing pairs or proof of physical scanout. It is null without vali
 Cadence tracing is high-volume and has measurably perturbed Thor timing: keep it off in ordinary performance arms,
 do not mix traced/untraced arms, and use independent distinct-picture evidence for displayed smoothness.
 
-### Restart quartets (distinct from in-session A/B)
+### Restart pairs (distinct from in-session A/B)
 
-For launch-only switches, collect and analyze **four separate session directories**, in the declared
-**O1 → B1 → B2 → O2** order (one restart, same named save, settle and pan schedule each time). Do not concatenate
-their logs: frame counters reset. No synthetic live-control marks are necessary:
+For launch-only switches, collect and analyze **separate session directories**, one restart, same named save,
+settle and schedule each time. Do not concatenate logs: frame counters reset. A two-pair O/B/B/O example:
 
 ```sh
 python3 tools/bench/abtest.py --restart-quartet \
-  "$OUT/O1/result.json" "$OUT/B1/result.json" "$OUT/B2/result.json" "$OUT/O2/result.json" --ref O
+  "$OUT/O1/result.json" "$OUT/B1/result.json" "$OUT/B2/result.json" "$OUT/O2/result.json" --ref O \
+  --expected-difference TOTK_MAP_WARN:off:on
 ```
 
-The report is labelled **restart-quartet**, never in-session direction-confirmed. All four JSONs must contain the
-same device/scene set, nonempty measured windows and identical explicit pan direction/stick schedules; current
-`analyze.py` records `pans[].direction` from `pans.txt D`. Re-analyze older captures rather than inventing directions.
-Keep pan durations, save, cache, caps, power and thermal admission the same; inspect each source result's caveats,
-frequency stability, compile flags and GPU residency. The command does not establish physical scene equivalence.
-Mixed capped/uncapped sessions are rejected rather than pooled.
+`--expected-difference SWITCH:REFERENCE:NEW` is also supported by `compare.py reference.json new.json`.
+The states are ordered, lowercase `on` or `off`, and must differ. The declaration is printed in the report.
+Admission requires **exactly that switch** to realize those states: UNKNOWN anywhere in the required effective
+states, the wrong switch, another differing switch, or identical treatment states rejects the comparison.
+For `TOTK_MAP_WARN`, its on/off mode transition belongs to that treatment; differing modes while both on still
+reject. Restart admission checks the complete pool: sessions within either arm must have identical effective
+states and warning modes, and every cross-arm pair must realize exactly the declaration. If optional one-primary
+evidence is present anywhere in an explicit comparison/pool, it must be authenticated and present everywhere;
+partial coverage fails closed even when one-primary is not the selected treatment.
+Hardware/cap mismatches and unrelated settings are not waived by `compare.py`. When both raw settings maps
+are available, only the declared switch's env entry is excluded from comparison (explicit `0` versus an unset
+default can realize the intended transition). Raw documents, signature fields and hashes are never rewritten.
+Without the declaration, ordinary existing-format comparison admission and two-pair numeric policy are preserved.
+Accepted input domains intentionally expand even without the flag: the analyzer recognizes v3 markers, and restart
+analysis accepts standing schedules and more than four sessions. Supported switch names are `TOTK_WB_ALIAS`,
+`TOTK_MAP_WARN`, `TOTK_MENU_CAPTURE_FIX`, and `TOTK_VK_REC_ONE_PRIMARY`; the last needs authenticated v3 startup
+markers, obtained by re-analyzing original logs with this analyzer. Missing evidence is never inferred from env.
+The base signature keys and historical hashes stay unchanged; one-primary metadata is additional admission evidence.
 
-Each complete session is one block. Pairs are **B1−O1 (positions 2−1)** and **B2−O2 (3−4)**, equal weight regardless
-of window count. Pooled values are recomputed from both sessions' original windows (throughput remains frames/time).
-Per-metric BETTER/WORSE requires pooled **and** paired-mean deltas strictly beyond tolerance in the same direction,
-and **both pair signs agreeing**, with no sign-test relaxation. FPS tolerance is **max(0.5 fps, 2% of pooled O fps)**;
-other metrics retain `compare.py` tolerances and per-window count rates. **O-spread = |O2−O1| must be ≤ tolerance**,
-so any confirmed effect also exceeds O-spread. Larger/missing O-spread, missing pairs, sign disagreement or a
-paired-only/pooled-only crossing are INCONCLUSIVE, not a confirmed improvement. With admitted O-spread, a paired
-delta within tolerance is SAME. The report shows both individual pair deltas and O-spread. Primary-tail regressions
-and capped dip-confounding still apply; uncapped uses throughput/tails. This two-pair rule is not statistical
-significance. The existing in-session mode and its both-directions requirement are unchanged.
+Python API: `benchlib.compare_docs(base, new, ..., expected_difference='TOTK_MAP_WARN:off:on')` and
+`abtest.restart_analysis(documents, reference, expected_difference=None, order=None)`.
+The shared `benchlib.parse_expected_difference` also accepts a `(switch, reference_state, new_state)` tuple.
+Restart `order` is the chronological list of arm names; the candidate name is B (A when reference is B).
+The CLI takes comma-separated labels. For four vs four, for example:
+
+```sh
+python3 tools/bench/abtest.py --restart-quartet \
+  B1.json A1.json A2.json B2.json A3.json B3.json B4.json A4.json \
+  --ref A --restart-order B,A,A,B,A,B,B,A --expected-difference TOTK_WB_ALIAS:off:on
+```
+
+The report retains the **restart-quartet** mode name for compatibility, never in-session direction-confirmed.
+There must be **N ≥ 2 genuine adjacent reference/candidate pairs**; every adjacent pair contains one arm of each
+kind. Default chronology repeats complete reference/candidate/candidate/reference quartets. Other even lengths
+need an explicit order. All JSONs need the same device/scene set, nonempty measured windows, and identical explicit
+pan direction/stick schedules. Standing schedules must also retain their original metadata, not fabricated pan
+directions. Re-analyze older captures rather than inventing missing metadata. Mixed capped/uncapped is rejected.
+Inspect each source result's caveats, frequency stability, compile flags, save, cache, power/thermal and residency
+admission; the command does not establish physical scene equivalence or campaign continuity across interruptions.
+
+Each complete session is one block. Adjacent candidate-minus-reference differences receive **equal weight**,
+regardless of window count. Pooled summaries use **all original windows** (throughput remains frames/time).
+BETTER/WORSE requires pooled **and** paired-mean deltas strictly beyond tolerance in the same direction,
+and **all N pair signs agreeing**, with no sign-test relaxation. FPS tolerance remains
+**max(0.5 fps, 2% of pooled reference fps)**; other metrics retain `compare.py` tolerances and per-window count rates.
+**Reference spread = max(reference session values) − min(reference session values) must be ≤ tolerance**.
+The range is the direct conservative generalization of the old two-reference absolute difference: every pair of
+reference sessions remains within the existing stability bound. No standard-error shrinkage or significance claim
+is introduced. With two pairs, the numbers and verdicts are unchanged, including boundary tolerances.
+Larger/missing reference spread, any missing pair, sign disagreement or a paired-only/pooled-only crossing is
+INCONCLUSIVE. With admitted reference spread, paired delta within tolerance is SAME (as before).
+The report shows all pair deltas and reference spread. Primary-tail regressions, capped dip-confounding and the
+GPU-clock guard below still apply; uncapped uses throughput/tails. The in-session mode is unchanged.
 
 **GPU clock guard.** A GPU governor can settle at a different clock from one session to the next (the Thor ran the
 same scene at 680 MHz and 42.5 fps, then at 615 MHz and 37 fps), and that alone moves GPU ms and fps. The report
@@ -148,6 +225,13 @@ by more than **3%** the overall result is **verdict confounded by GPU clock** in
 the quartet with the clock in the same state in both arms. Pass `--clock-lever` when the arm changes the clock on
 purpose (a clock floor): the difference is still printed and the verdict stands. Sessions without residency are
 reported as **not checked**, never treated as equal.
+
+The clock report includes each **arm's mean**, signed **new minus reference** MHz and percentage (denominator:
+the larger arm mean, matching the guard), and frame-cap on/off per session from document `settings_env`
+(`TOTK_UNCAPPED=1` means off; missing settings metadata is UNKNOWN).
+**Under a frame cap the governor derives clock from load**: a lower new-arm clock can reflect reduced work as well
+as a disturbance. The printed direction/settings provide context, not a causal diagnosis; the absolute **3% rule
+and all verdicts remain unchanged**, including `--clock-lever` behavior.
 
 ### Compile and scene provenance
 
@@ -241,6 +325,41 @@ written temporary control file before atomic rename to `"$GAME/totk.ctl"`. Missi
 aborts publication without replacing the previous batch. There is no totk.env writer in these tools;
 when writing one manually, apply the same game-directory owner/mode/context procedure to `"$GAME/totk.env"`,
 not a generic `app_data_file:s0` label that discards its categories.
+
+Historical comparisons must explicitly pin **`TOTK_WB_ALIAS=0`**, **`TOTK_MAP_WARN=0`** and
+**`TOTK_MENU_CAPTURE_FIX=0`** on separate `totk.env` lines and restart; an unset variable can select a
+different workload in a newer build. Keep the raw complete launch log.
+The once-only `[totk-switches] v=2 TOTK_WB_ALIAS=on|off TOTK_MAP_WARN=on|off map_warn_mode=N TOTK_MENU_CAPTURE_FIX=on|off|UNKNOWN`
+line records frozen effective states, including opt-outs, independently of menu settings. Menu state comes
+from the actual startup install outcome, not its requested environment: applied is ON, inactive is OFF,
+and guard/padding refusal or an unavailable outcome is UNKNOWN. Legacy versions without the installer are OFF.
+Analyzer metadata and signatures include all three states (and warning mode); mismatches are **NOT COMPARABLE**.
+`UNKNOWN` never matches, even another `UNKNOWN`. In the selected current segment, the reliable raw startup
+bracket starts at the sole `[totk-app] build ...` line and ends at the first subsequent
+`[nvn-vk] frame N: ... fps over the last 300` line. The marker must lie strictly inside that bracket;
+it cannot close or authenticate its own bracket.
+The parser first selects the current segment at the last `[totk-log] ===== Launch ` heading, then retains
+every positioned observation from that segment only (legacy logs without headings remain single-run).
+Both bracket ends and all three switches' evidence must belong to that same segment; an older menu state,
+including a retained `(before log history)` segment, cannot authenticate current menu admission or a
+missing/truncated current bracket. The latter stays UNKNOWN.
+Invalid, conflicting, duplicate single-startup, stale or out-of-bracket state records make the affected
+switch UNKNOWN independently of the others. Multiple build starts inside that segment or presentation
+records before its build start invalidate all three; filtered/prefixed captures cannot borrow state.
+Older complete captures can prove ON through alias enable/statistics, map-warning start and original-admission
+menu applied records; a raw menu-off startup record can prove OFF. A v1 marker reports only alias/warning:
+it does not imply menu OFF. Normal repeated post-startup alias statistics may corroborate an authenticated
+ON state, but cannot establish missing startup; stale, malformed or contradictory telemetry rejects admission.
+Absence alone is not OFF. Exact known pre-switch provenance (the pinned 1.0.0 commit/APK pair) establishes
+marker-less all-OFF only in a complete current-segment startup bracket after rejecting contradictory/invalid
+observations. The immutable registered baseline/index retain their authenticated pre-switch identity and metrics.
+Effective-state evidence version **4** is required by comparison and ledger tools. Version 3 and older metadata
+must be regenerated from raw logs because they did not enforce this combined current-launch/menu contract;
+UNKNOWN cannot match through a legacy stored signature. Runtime marker v2 still adds menu state; the parser
+reconciles v1 markers with independent raw startup evidence from the same current segment. Mixed old/new
+resolver metadata is NOT COMPARABLE. Legacy metrics and pinned hashes stay unchanged; never rewrite history.
+An intentional menu-policy A/B is a workload-changing experiment: record that attribution separately, not as
+an ordinary matching baseline or an automatic SAME performance verdict.
 
 Example (one device, one scene; placeholders in `<>`):
 

@@ -1,5 +1,5 @@
 /* Moving the installed game data to another volume (NativeSetup.move): everything setup made in <from> (rewritten/,
-   extracted/, game-data/, shaders/, companion/, driver.so) is copied into <to>/.move, read back and compared with what was
+   extracted/, game-data/, shaders/, companion/, driver.so, mods/) is copied into <to>/.move, read back and compared with what was
    read from <from> (the RomFS against its pin, re-cut into the layout the destination needs), fsync'd, renamed into place
    and committed by writing install.json last, with a fresh RomFS verification record for the new files. <from> is only
    read: a failure or a cancellation at any point removes what was put into <to> and leaves the old copy as it was, so
@@ -17,7 +17,7 @@
 
 /* The game data of one folder; install.json is handled on its own (written last, removed first). Logs, .import staging
    and the runtime's own per-folder state are not game data. */
-static const char *const entries[] = { "rewritten", "extracted", "game-data", "shaders", "companion", "driver.so" };
+static const char *const entries[] = { "rewritten", "extracted", "game-data", "shaders", "companion", "driver.so", "mods" };
 #define NENTRIES (int)(sizeof entries / sizeof *entries)
 #define MIB (1ull << 20)
 #define BUF (8u << 20)

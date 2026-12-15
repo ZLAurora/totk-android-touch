@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import android.view.WindowManager;
@@ -33,6 +34,16 @@ public final class CoverActivity extends Activity {
 
     private static void logCover(String message) {
         if (!CompanionNative.logCover(message)) Log.i("TotkCompanion", message);
+    }
+    private void traceFocus(String event) {
+        if (!CompanionNative.isFocusLogEnabled()) return;
+        WindowManager.LayoutParams attributes = getWindow().getAttributes();
+        logCover("focus-cover v=1 uptime_ms=" + SystemClock.uptimeMillis() + " elapsed_ms=" + SystemClock.elapsedRealtime()
+                + " event=" + event + " token=" + token + " task=" + getTaskId()
+                + " display=" + (getDisplay() == null ? -1 : getDisplay().getDisplayId())
+                + " top=" + topResumed + " window_focus=" + hasWindowFocus()
+                + " finishing=" + isFinishing() + " destroyed=" + isDestroyed()
+                + " type=" + attributes.type + " flags=" + attributes.flags);
     }
 
     static void prepare(int displayId, long token, Listener listener) {
@@ -77,6 +88,7 @@ public final class CoverActivity extends Activity {
     private void bind(boolean restored) {
         token = getIntent().getLongExtra(TOKEN, 0);
         finishLogged = false; finishReason = "unexpected";
+        traceFocus(restored ? "bind_restored" : "bind");
         Launch launch = launches.get(token);
         if (restored || launch == null || launch.activity != null) {
             finishReason = restored ? "restored" : "no_live_session";
@@ -100,6 +112,7 @@ public final class CoverActivity extends Activity {
     @Override public void onTopResumedActivityChanged(boolean top) {
         super.onTopResumedActivityChanged(top);
         topResumed = top;
+        traceFocus("top_resumed");
         Launch launch = launches.get(token);
         if (launch != null && launch.activity == this) launch.listener.topResumedChanged(token, top);
     }
@@ -108,6 +121,7 @@ public final class CoverActivity extends Activity {
         if (finishLogged) return;
         finishLogged = true;
         logCover("cover finish token=" + token + " reason=" + reason);
+        traceFocus(reason);
     }
     private void finishCover() {
         // NativeActivity teardown can exit before onDestroy reaches this Activity; persist the finish request now.
@@ -122,7 +136,11 @@ public final class CoverActivity extends Activity {
             launch.listener.finished(token);
         }
     }
+    @Override protected void onResume() { super.onResume(); traceFocus("resumed"); }
+    @Override protected void onPause() { traceFocus("paused"); super.onPause(); }
+    @Override protected void onStop() { traceFocus("stopped"); super.onStop(); }
     @Override protected void onDestroy() {
+        traceFocus("destroy");
         reportFinish(finishReason);
         release();
         super.onDestroy();

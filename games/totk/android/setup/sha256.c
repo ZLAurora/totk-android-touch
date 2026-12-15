@@ -3,6 +3,8 @@
 #include "setup_internal.h"
 #include <stdio.h>
 #include <string.h>
+#include <errno.h>
+#include <unistd.h>
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #include <sys/auxv.h>
@@ -57,3 +59,13 @@ void sha256_final(Sha256 *s,uint8_t out[32]){uint64_t bits=s->bytes*8;uint8_t pa
  for(int i=0;i<8;i++){out[4*i]=(uint8_t)(s->h[i]>>24);out[4*i+1]=(uint8_t)(s->h[i]>>16);out[4*i+2]=(uint8_t)(s->h[i]>>8);out[4*i+3]=(uint8_t)s->h[i];}}
 void sha256_hex(const uint8_t d[32],char out[65]){static const char x[]="0123456789abcdef";for(int i=0;i<32;i++){out[2*i]=x[d[i]>>4];out[2*i+1]=x[d[i]&15];}out[64]=0;}
 void sha256_buf_hex(const void *p,size_t n,char out[65]){Sha256 s;uint8_t d[32];sha256_init(&s);sha256_update(&s,p,n);sha256_final(&s,d);sha256_hex(d,out);}
+int sha256_fd_hex(int fd,size_t n,char out[65]){
+ Sha256 s;uint8_t block[65536],d[32];sha256_init(&s);
+ for(size_t at=0;at<n;){
+  size_t count=n-at<sizeof block?n-at:sizeof block;ssize_t got=pread(fd,block,count,(off_t)at);
+  if(got<0&&errno==EINTR)continue;
+  if(got<=0)return -1;
+  sha256_update(&s,block,(size_t)got);at+=(size_t)got;
+ }
+ sha256_final(&s,d);sha256_hex(d,out);return 0;
+}

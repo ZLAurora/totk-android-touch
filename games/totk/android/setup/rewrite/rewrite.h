@@ -6,6 +6,7 @@
 #define TOTK_REWRITE_H
 #include <stddef.h>
 #include <stdint.h>
+#include "../../../runtime/mod_safety.h"
 
 #define RW_OK 0
 #define RW_FAIL (-1)
@@ -29,6 +30,7 @@ typedef struct {
     uint8_t *image; size_t image_size;      /* the whole <name>.patched.bin */
     RwGate *gates; size_t ngate;            /* emission order, as gates.tsv */
     RwBuf tsv[6];                           /* fixups, gates, sites, cuts, params, obs */
+    ModSafetyRange *safety; size_t nsafety; /* exact emitted original spans, never derived from TSVs */
 } RwModule;
 extern const char *const rw_tsv_names[6];
 
@@ -47,6 +49,11 @@ TabModule *tab_module(const RwLayout *l, const uint8_t *image, size_t size, cons
 void tab_module_free(TabModule *m);
 /* mods: main, subsdk0, sdk in that order. Writes path atomically (path.partial then rename). */
 int tab_write(TabModule *const mods[3], const char *path, char sha256_hex[65], char *err, size_t errlen);
+/* Writes exact main metadata after checking the image; never changes image/table bytes. */
+int rw_write_safety(const RwModule *, const uint8_t nso_header[0x100], const TabModule *,
+                    const char *dir, char *err, size_t errlen);
+int rw_prepare_main_safety(const char *exefs_main, const char *out_dir, const char *expected_image,
+                          RwPoll, void *, char *err, size_t errlen);
 
 /* Reading back a rewrite written with tsvs=1 (host tests, diagnostics). */
 int rw_read_layout(const char *dir, const char *name, RwLayout *l, char *err, size_t errlen);

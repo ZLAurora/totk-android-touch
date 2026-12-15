@@ -276,3 +276,5 @@ int tab_write(TabModule *const mods[3], const char *path, char sha256_hex[65], c
 fail:
     free(arrays.p); free(strings.p); return rc;
 }
+
+#include "safety_emit.h"

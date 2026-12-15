@@ -35,6 +35,7 @@ class BenchTime(unittest.TestCase):
                         '-Wno-unused-function', '-Wno-misleading-indentation', '-Wno-format',
                         '-DCODE_GUARD_STANDIN=1', '-I' + str(GAME / 'runtime'),
                         str(SCRIPTS / 'v143_bench_time_fixture.c'),
+                        str(GAME / 'runtime/game_data.c'),
                         str(GAME / 'android/gfx/host_test_support.c'), '-lm', '-o', str(cls.binary)], check=True)
 
     def run_fixture(self, *args):

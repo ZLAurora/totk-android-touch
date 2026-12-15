@@ -35,13 +35,13 @@ $(SETUP_PINS): $(SETUP_TOTK)/scripts/make_pins_header.py $(SETUP_TOTK)/assets/ex
 endif
 
 SETUP_CORE := $(addprefix $(SETUP_DIR)/,aes.c container.c containers.c fonts.c hactool_run.c json.c keys.c move.c romfs_image.c \
-  romfs_index.c setup.c sha256.c stages.c util.c)
+  romfs_index.c setup.c sha256.c stages.c util.c mods.c)
 SETUP_STAGE_SRCS = $(REWRITE_SRCS) $(SEED_SRCS) $(COMPANION_SRCS)
 # Capstone from source only for a target without a prebuilt prefix (decided when this file is read).
 setup_capstone = $(if $(1),,$(if $(CAPSTONE_SRC),$(CAPSTONE_SRCS)))
 SETUP_STAGE_INCLUDES = $(REWRITE_INCLUDES) $(SEED_INCLUDES) $(COMPANION_INCLUDES) $(if $(CAPSTONE_PREFIX),,$(if $(CAPSTONE_SRC),$(CAPSTONE_INCLUDES)))
 SETUP_STAGE_LIBS = $(REWRITE_LIBS) $(SEED_LIBS) $(COMPANION_LIBS)
-SETUP_HEADERS := $(wildcard $(SETUP_DIR)/*.h $(SETUP_DIR)/*/*.h) $(SETUP_TOTK)/runtime/romfs_proof.h
+SETUP_HEADERS := $(wildcard $(SETUP_DIR)/*.h $(SETUP_DIR)/*/*.h $(SETUP_TOTK)/runtime/mod*.h) $(SETUP_TOTK)/runtime/romfs_proof.h $(SETUP_TOTK)/runtime/android_launch_env.h
 SETUP_CFLAGS = $(PREFIX_MAP) -std=gnu11 -O2 -g -fPIC -fvisibility=hidden -Wall -Wextra -I$(SETUP_DIR) -I$(OUT) $(addprefix -I,$(SETUP_STAGE_INCLUDES)) \
   $(REWRITE_CFLAGS) $(SEED_CFLAGS) $(COMPANION_CFLAGS)
 SETUP_ANDROID_CC = $(NDK)/toolchains/llvm/prebuilt/$(shell uname -s | tr A-Z a-z)-x86_64/bin/clang --target=aarch64-linux-android$(API)

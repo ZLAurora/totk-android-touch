@@ -4,7 +4,7 @@
     python3 games/totk/android/build_release.py --ndk <android-ndk> --turnip <driver.so> --key <release.pem>
                                                 [--key-pass-env VAR] [--work DIR] [-o totk-native.apk]
                                                 [--translator <android-arm64 totk_xlate>] [--android-sdk SDK]
-                                                [--version-code N] [--version-name X]   (default 1.0.0 / 10000)
+                                                [--version-code N] [--version-name X]   (default 1.3.0 / 10300)
     python3 games/totk/android/build_release.py --audit <apk>        (only the content audit)
 
 What goes in (all built here, or fetched at pinned sources, except the two prebuilt inputs named below):
@@ -42,7 +42,7 @@ TURNIP_SHA256 = audit_apk.TURNIP_SHA256
 LICENSES = HERE / 'apk/licenses'   # licence texts of the prebuilt inputs (their sources are not fetched by this build)
 # The app's own semantic version (the game version, 1.4.3, is shown separately in About). versionCode is derived from
 # it, so it only ever grows: major * 10000 + minor * 100 + patch (1.0.0 -> 10000, 1.2.3 -> 10203; minor and patch < 100).
-APP_VERSION = '1.0.1'
+APP_VERSION = '1.3.0'
 
 
 def semver_code(name):

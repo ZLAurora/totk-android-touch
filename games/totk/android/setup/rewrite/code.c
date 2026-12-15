@@ -49,6 +49,9 @@ int rw_code_stage(const char *exefs, const char *out_rewritten, const char *out_
             rw_free_module(&m); rc = RW_MISMATCH; goto out;
         }
         tabs[k] = tab_module(&m.l, m.image, m.image_size, m.gates, m.ngate, hdr, err, errlen);
+        if (tabs[k] && !k && rw_write_safety(&m, hdr, tabs[k], out_rewritten, err, errlen)) {
+            rw_free_module(&m); goto out;
+        }
         rw_free_module(&m);
         if (!tabs[k]) goto out;
         p.base += w[k];
@@ -63,4 +66,18 @@ int rw_code_stage(const char *exefs, const char *out_rewritten, const char *out_
 out:
     for (int k = 0; k < 3; k++) tab_module_free(tabs[k]);
     return rc;
+}
+
+/* Existing-install preparation: main only, no game-image or table writes. The
+ * caller authenticates the source NSO; output authentication precedes publication. */
+int rw_prepare_main_safety(const char *source,const char *dir,const char *expected,
+                          RwPoll poll,void *ud,char *err,size_t errlen) {
+    RwModule m;uint8_t hdr[0x100];int rc=rw_rewrite_nso(source,"main",&m,hdr,poll,ud,err,errlen);
+    if(rc)return rc;
+    RwSha256 sha;char hex[65];rw_sha256_init(&sha);rw_sha256_update(&sha,m.image,m.image_size);rw_sha256_hex(&sha,hex);
+    if(strcmp(hex,expected)){snprintf(err,errlen,"main rewrite does not match the pinned image");rw_free_module(&m);return RW_FAIL;}
+    TabModule *t=tab_module(&m.l,m.image,m.image_size,m.gates,m.ngate,hdr,err,errlen);
+    if(poll&&poll(ud,1,1)){tab_module_free(t);rw_free_module(&m);return RW_CANCELLED;}
+    rc=t?rw_write_safety(&m,hdr,t,dir,err,errlen):RW_FAIL;
+    tab_module_free(t);rw_free_module(&m);return rc;
 }

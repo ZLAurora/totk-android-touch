@@ -28,6 +28,15 @@ import java.util.List;
  * It survives the activity going to the background; if the process dies, the persisted job lets the UI offer a resume. */
 public final class SetupService extends Service {
     static final String ACTION_RUN = "com.aure.totk.setup.RUN", ACTION_CANCEL = "com.aure.totk.setup.CANCEL";
+    private static final String ACTION_MOD_WORK = "com.aure.totk.setup.MOD_WORK", ACTION_MOD_CANCEL = "com.aure.totk.setup.MOD_CANCEL";
+    static void startModWork(Context context, android.net.Uri source) {
+        Intent intent = new Intent(context, SetupService.class).setAction(ACTION_MOD_WORK);
+        if (source != null) intent.setData(source).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        context.startForegroundService(intent);
+    }
+    static void stopModWork() {
+        main.post(() -> { if (instance != null && !status.running && !ModManager.busy) { instance.stopForeground(STOP_FOREGROUND_REMOVE); instance.stopSelf(); } });
+    }
     static final String EXTRA_STAGES = "stages", EXTRA_MOVE_TO = "moveTo", EXTRA_MOVE_NAME = "moveName";
     /** status.stages / jobStages of a game-data move (Game data > Storage); NativeSetup.move instead of run. */
     static final String[] MOVE = {"move"};
@@ -113,6 +122,14 @@ public final class SetupService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         String action = intent == null ? null : intent.getAction();
+        if (ACTION_MOD_CANCEL.equals(action)) { ModManager.cancel(); return START_NOT_STICKY; }
+        if (ACTION_MOD_WORK.equals(action)) {
+            PendingIntent cancel = PendingIntent.getService(this, 2, new Intent(this, SetupService.class).setAction(ACTION_MOD_CANCEL), PendingIntent.FLAG_IMMUTABLE);
+            startForeground(NOTIFY_PROGRESS, builder().setContentTitle(Strings.MODS_WORK).setContentText(ModManager.phase).setOngoing(true)
+                    .setProgress(0, 0, true).addAction(new Notification.Action.Builder(null, Strings.CANCEL, cancel).build()).build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            if (!ModManager.busy && !status.running) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(id); }
+            return START_NOT_STICKY;
+        }
         if (ACTION_CANCEL.equals(action)) {
             if (status.running) {
                 status.cancelling = true; changed();
@@ -141,7 +158,7 @@ public final class SetupService extends Service {
         wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "totk:setup");
         wake.acquire(6 * 3600 * 1000L);
         Context context = getApplicationContext();
-        new Thread(() -> {
+        ModLaunch.QUEUE.execute(() -> {
             String result;
             GameLock.Result state = InstallState.gameState(context);
             if (!state.free()) result = failure(moveTo != null ? "move" : "",
@@ -153,7 +170,7 @@ public final class SetupService extends Service {
             } catch (java.io.IOException failed) { result = failure(moveTo != null ? "move" : "", "game_lock", failed.toString()); }
             String completed = result;
             main.post(() -> finish(completed));
-        }, "totk-setup").start();
+        });
     }
 
     private static String work(Context context, String[] stages) {

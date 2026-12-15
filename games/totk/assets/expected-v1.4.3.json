@@ -21,6 +21,7 @@
     "subsdk0.patched.bin": "d5101fc6fee88736474ea747831e8e1d642e6779771843aa84370b4a19ff8227"
   },
   "android_runtime_tables_sha256": "97c09eeb2e08d1f47375700e625e456978b2bfa9330eb95c1b31a309c8afca67",
+  "android_mod_safety_sha256": "7cd6738170c0a6b4013715c21ab0062c2b6f8bca8a784ebbc3bf4fd0bc62d6e4",
   "romfs_index_sha256": "0531e8f1dc695e7e78745b2ee4658439ba501e056a3530f1888c91d0785e57cb",
   "romfs": {
     "size": 17052625232,

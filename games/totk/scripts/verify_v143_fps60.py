@@ -37,6 +37,7 @@ def main():
         '-I' + str(compat), '-include', str(compat / 'darwin_compat.h'),
         '-I' + str(ROOT / 'third_party/d2r_gfx/host'), '-I' + str(ROOT / 'runtime'),
         str(ROOT / 'scripts/v143_timing_fixture.c'), str(ROOT / 'runtime/game_patches_v143.c'),
+        str(ROOT / 'runtime/game_data.c'),
         str(ROOT / 'android/gfx/host_test_support.c'),
         '-lm', '-o', str(fixture)], check=True)
     env = os.environ | {'TOTK_FPS60': '1', 'TOTK_REALTIME': '0', 'TOTK_OUTPUT_RES': '0',

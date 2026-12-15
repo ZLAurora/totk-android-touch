@@ -6,6 +6,8 @@
 #include "game_version.h"
 #include "android_thermal.h"
 #include "world_survey.h"
+#include "mod_builtin.h"
+#include "mod_runtime.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,44 +29,75 @@
  * (code_guard.h); SITES passes a table's offsets to code_guard. */
 typedef struct { uint64_t off; uint32_t replacement; } Patch;
 #define SITES(t) &(t)[0].off,sizeof (t)/sizeof *(t),sizeof *(t)
-static const Patch fps60[] = {
-    {0x2db204, 0x7100055f},
-    {0x2db208, 0x1a9fa52a},
-    {0x2db22c, 0xd503201f},
-    {0x2db360, 0x710005bf},
-    {0x2db36c, 0x1a9fc5ac},
-    {0x2db340, 0x52800028},
-    {0x2db34c, 0x1a9fa555},
-};
+
+/* Optional startup groups return -1/refused, 0/inactive or 1/applied on a
+ * vanilla launch. A modded launch must not continue after a built-in refusal. */
+static int patch_refuse(const char *name,const char *why){
+    if(runtime_mods_user_active()){
+        ModError error={.code="builtin_guard",.owner=name,.message=why};runtime_mods_fail(&error);
+    }
+    fprintf(stderr,"[totk] 1.4.3 %s skipped: %s\n",name,why);return -1;
+}
+static int patch_module_valid(const Module *m){
+    return m->base&&!(m->text_end&3)&&m->text_end<=m->file_size&&m->file_size<=m->size&&
+        m->text_end<=UINT64_MAX-0x3fff&&m->file_size<=UINT64_MAX-0x3fff&&
+        (uintptr_t)m->base<=UINTPTR_MAX-m->size;
+}
+static int patch_branch_fits(uint64_t pc,uint64_t target){
+    return !((pc|target)&3)&&(target>=pc?target-pc<(1u<<27):pc-target<=(1u<<27));
+}
+static int patch_adrp_fits(uint64_t pc,uint64_t target){
+    pc>>=12;target>>=12;
+    return target>=pc?target-pc<(1u<<20):pc-target<=(1u<<20);
+}
+static int patch_region_fits(const Module *m,uint64_t stub,size_t bytes,uint64_t data,size_t data_bytes){
+    return stub>=m->text_end&&stub<=m->size&&bytes<=m->size-stub&&
+        stub+bytes<=((m->text_end+0xfff)&~0xfffULL)&&
+        data<=m->size&&data_bytes<=m->size-data;
+}
+/* Conservative endpoint checks cover every generated B/ADRP before a group
+ * constructs its code, including branches back from the last veneer word. */
+static int patch_refs_fit(const Module *m,const uint64_t *sites,size_t count,size_t stride,
+                          uint64_t stub,size_t bytes,uint64_t data){
+    const uint8_t *at=(const uint8_t *)sites;
+    if(data&&(!patch_adrp_fits((uintptr_t)m->base+stub,(uintptr_t)m->base+data)||
+              !patch_adrp_fits((uintptr_t)m->base+stub+bytes-4,(uintptr_t)m->base+data)))return 0;
+    for(size_t i=0;i<count;i++){
+        uint64_t site;memcpy(&site,at+i*stride,8);
+        if(site>m->text_end||m->text_end-site<4||
+           !patch_branch_fits(site,stub)||!patch_branch_fits(site,stub+bytes-4)||
+           !patch_branch_fits(stub,site+4)||!patch_branch_fits(stub+bytes-4,site+4))return 0;
+    }
+    return 1;
+}
+static const Patch fps60[] = { MOD_BUILTIN_FPS60(MOD_PATCH_ROW) };
 
 /* Optional policy experiment: keep the measured-work calculation, candidate
    clamps, callbacks/veto and window setter; change only the native counter
    limits. Fixed experiment limits intentionally replace configuration overrides. */
-static void patch_fps60_hysteresis(Module *m) {
+static int patch_fps60_hysteresis(Module *m) {
     const char *e = getenv("TOTK_FPS60_HYSTERESIS");
     int on = e && !strcmp(e, "1");
     fprintf(stderr, "[totk] TOTK_FPS60_HYSTERESIS=%d: %s\n", on,
             on ? "over limit 6 (raise on seventh consecutive over-budget call), cooldown reload 2" :
                  "native over-limit/cooldown configuration");
-    if (!on) return;
+    if (!on) return 0;
+    if(!patch_module_valid(m))return patch_refuse("FPS60 hysteresis","module bounds");
 #if TARGET_OS_IPHONE
-    runtime_fail("TOTK_FPS60_HYSTERESIS requires a runtime-patched main");
+    return patch_refuse("FPS60 hysteresis","requires a runtime-patched main");
 #else
-    static const Patch sites[] = {
-        {0x2db2b8, 0x528000cc}, /* ldr w12,[x20,#0x10] -> mov w12,#6 */
-        {0x2db354, 0x5280004c}, /* ldr w12,[x20,#0x14] -> mov w12,#2 */
-        {0x2db3f0, 0x52800049}, /* ldr w9,[x20,#0x14] -> mov w9,#2 */
-    };
+    static const Patch sites[] = { MOD_BUILTIN_HYSTERESIS(MOD_PATCH_ROW) };
     uint32_t original[3];
     for (unsigned i = 0; i < 3; i++)
         if (sites[i].off + 4 > m->text_end)
-            runtime_fail("1.4.3 FPS60 hysteresis site outside text");
+            return patch_refuse("FPS60 hysteresis","site outside text");
     if (!code_guard(m, SITES(sites), original,
                     "ea577c9101d653362c01f832a336c10798bc2e2845bf77fed4b26fafb51197cc"))
-        runtime_fail("1.4.3 FPS60 hysteresis original instruction mismatch");
+        return patch_refuse("FPS60 hysteresis","original instruction mismatch");
     for (unsigned i = 0; i < 3; i++)
         memcpy(m->base + sites[i].off, &sites[i].replacement, 4);
 #endif
+    return 1;
 }
 
 
@@ -141,15 +174,7 @@ static int bench_time_parse(const char *e,unsigned *seconds){
     *seconds=hour*3600+minute*60;
     return 1;
 }
-static const uint64_t bench_time_sites[]={
-    0x68c0bc,0x68c0c0,0x68c0c4,0x68c0c8,0x68c0cc,0x68c0d0,0x68c0d4,
-    0x68c0d8,0x68c0dc,0x68c0e0,0x68c0e4,0x68c0e8,0x68c0ec,0x68c0f0,
-    0x68c0f4,0x68c0f8,0x68c0fc,0x68c100,0x68c104,0x68c108,0x68c10c,
-    0x68c110,0x68c114,0x68c118,0x68c11c,0x68c120,0x68c124,0x68c128,
-    0x68c540,0x68c544,0x68c760,0x68c764,0x68c768,0x68c76c,0x68c770,
-    0x68c774,0x68c778,0x68c290,0x68c294,0x68c298,0x68c29c,0x68c2a0,
-    0x68c2a4,0x68c2a8,0x68c2ac,
-};
+static const uint64_t bench_time_sites[]={ MOD_BUILTIN_BENCH(MOD_OFFSET_ROW) };
 static void patch_bench_time(Module *m){
     unsigned seconds=0;
     int on=bench_time_parse(getenv("TOTK_BENCH_TIME"),&seconds);
@@ -234,6 +259,11 @@ static uint64_t cutscene_counter(void){
     return (uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec;
 #endif
 }
+int runtime_cutscene_present_floor_active(void){
+    if(!cutscene_stamp)return 0;
+    uint64_t stamp=atomic_load_explicit(cutscene_stamp,memory_order_acquire);
+    return stamp&&cutscene_counter()-stamp<cutscene_window;
+}
 unsigned runtime_cutscene_present_ticks(unsigned ticks,uint64_t refresh_ns){
     if(!cutscene_stamp)return ticks;
     uint64_t stamp=atomic_load_explicit(cutscene_stamp,memory_order_acquire);
@@ -273,29 +303,19 @@ unsigned runtime_cutscene_present_ticks(unsigned ticks,uint64_t refresh_ns){
     }
     return result;
 }
-static void patch_fps60_hardening(Module *m){
+static int patch_fps60_hardening(Module *m){
     const char *fps=getenv("TOTK_FPS60"),*fg=getenv("TOTK_FRAMEGEN");
     const char *enabled=getenv("TOTK_FPS60_HARDENING"),*clamp=getenv("TOTK_FPS60_FADE_CLAMP");
-    if(fps&&!strcmp(fps,"0"))return;
+    if(fps&&!strcmp(fps,"0"))return 0;
+    if(!patch_module_valid(m))return patch_refuse("FPS60 hardening","module bounds");
     /* TOTK_FPS60_FADE_CLAMP=0 is the matched A/B control: same image and
      * veneers, the four fade sites keep their original fcvtzs. */
     int fades_enabled=!(clamp&&!strcmp(clamp,"0"));
     int floor_enabled=!(fg&&*fg&&strcmp(fg,"0"))&&
                       !(enabled&&!strcmp(enabled,"0"));
-    const Patch sites[]={
-        {0x0a7ac4,0},{0x95dd24,0},
-        {0x6155e4,0},{0x615660,0},
-        {0x45c700,0},{0x2b23c7c,0},
-        {0x42c3bc,0},{0xa5a188,0},
-        {0x2db238,0},{0xa5a670,0},
-    };
+    const Patch sites[]={ MOD_BUILTIN_HARDENING(MOD_PATCH_ROW) };
     static const char sites_sha256[]="41d0c2905dd9466e7ea7dcc0885beedc9ea0c48d5cce30ea543a0b1fdfb2ab43";
-    const Patch predicate_guards[]={
-        {0xa5a18c,0}, /* null instructions skip the entire action */
-        {0xa5a660,0},{0xa5a664,0},
-        {0xa5a668,0},{0xa5a66c,0},
-        {0xa5a674,0}, /* completion flag and continuation */
-    };
+    const Patch predicate_guards[]={ MOD_BUILTIN_PREDICATES(MOD_PATCH_ROW) };
     static const char predicates_sha256[]="edba8d506fed22b2f18d5ec5cf90dbbc673c041efaa7e1ccb0f3e0ee488d6300";
     enum { NSITE=sizeof sites/sizeof *sites, NPRED=sizeof predicate_guards/sizeof *predicate_guards };
     /* The veneer word that replays each site's original instruction (fades, markers, camera, interval, exit). */
@@ -304,16 +324,12 @@ static void patch_fps60_hardening(Module *m){
     uint64_t stub=((m->text_end+15)&~15ULL)+416;
     enum { FADE_WORDS=10, MARK_WORDS=8, CAMERA_WORDS=26, EXIT_WORDS=10, INTERVAL_WORDS=25,
            WORDS=4*FADE_WORDS+3*MARK_WORDS+CAMERA_WORDS+EXIT_WORDS+INTERVAL_WORDS };
-    if(data>m->size||CUTSCENE_DATA_END>m->size-data||
-       stub>m->size||WORDS*4>m->size-stub||
-       stub+WORDS*4>((m->text_end+0xfff)&~0xfffULL))
-        runtime_fail("1.4.3 FPS60 hardening patch layout");
-    for(unsigned i=0;i<NSITE;i++)
-        if(sites[i].off>m->text_end||m->text_end-sites[i].off<4)
-            runtime_fail("1.4.3 FPS60 hardening site outside text");
+    if(!patch_region_fits(m,stub,WORDS*4,data,CUTSCENE_DATA_END)||
+       !patch_refs_fit(m,SITES(sites),stub,WORDS*4,data))
+        return patch_refuse("FPS60 hardening","layout/site/PC-relative range");
     for(unsigned i=0;i<NPRED;i++)
         if(predicate_guards[i].off>m->text_end||m->text_end-predicate_guards[i].off<4)
-            runtime_fail("1.4.3 FPS60 hardening predicate outside text");
+            return patch_refuse("FPS60 hardening","predicate outside text");
     /* Check ALL sites and the complete veneer/data space before writing
      * any member of this group. A different dump fails closed, not half-on. */
     uint32_t orig[NSITE],pred[NPRED];
@@ -324,9 +340,9 @@ static void patch_fps60_hardening(Module *m){
 #else
     if(!code_guard(m,SITES(sites),orig,sites_sha256))
 #endif
-        runtime_fail("1.4.3 FPS60 hardening original instruction mismatch");
+        return patch_refuse("FPS60 hardening","original instruction mismatch");
     if(!code_guard(m,SITES(predicate_guards),pred,predicates_sha256))
-        runtime_fail("1.4.3 FPS60 hardening predicate original instruction mismatch");
+        return patch_refuse("FPS60 hardening","predicate original instruction mismatch");
     uint32_t code[WORDS],jumps[NSITE];unsigned n=0;
     for(unsigned i=0;i<4;i++){
         uint64_t at=stub+4*n;unsigned rd=orig[i]&31;
@@ -398,7 +414,7 @@ static void patch_fps60_hardening(Module *m){
         orig[8],branch(at+96,sites[8].off+4),
     };
     memcpy(code+n,interval,sizeof interval);
-    for(unsigned i=0;i<NSITE;i++)if(code[replay[i]]!=orig[i])runtime_fail("1.4.3 FPS60 hardening veneer layout");
+    for(unsigned i=0;i<NSITE;i++)if(code[replay[i]]!=orig[i])return patch_refuse("FPS60 hardening","veneer layout");
 #if TARGET_OS_IPHONE
     for(unsigned i=0;i<NSITE;i++){
         uint32_t got;memcpy(&got,m->base+sites[i].off,4);
@@ -406,18 +422,18 @@ static void patch_fps60_hardening(Module *m){
         if(got!=expected){
             fprintf(stderr,"[totk] FPS60 hardening main+%#llx: found %08x, expected %08x\n",
                 (unsigned long long)sites[i].off,got,expected);
-            runtime_fail("1.4.3 FPS60 hardening original instruction mismatch");
+            return patch_refuse("FPS60 hardening","original instruction mismatch");
         }
     }
 #endif
 #if TARGET_OS_IPHONE
     if(memcmp(m->base+stub,code,sizeof code))
-        runtime_fail("1.4.3 embedded FPS60 hardening veneer mismatch");
+        return patch_refuse("FPS60 hardening","embedded veneer mismatch");
 #else
     for(unsigned i=0;i<sizeof code;i++)if(m->base[stub+i])
-        runtime_fail("1.4.3 FPS60 hardening veneer padding in use");
+        return patch_refuse("FPS60 hardening","veneer padding in use");
     for(unsigned i=CUTSCENE_STAMP_SLOT;i<CUTSCENE_DATA_END;i++)if(m->base[data+i])
-        runtime_fail("1.4.3 FPS60 hardening data padding in use");
+        return patch_refuse("FPS60 hardening","data padding in use");
     memcpy(m->base+stub,code,sizeof code);
     for(unsigned i=0;i<sizeof sites/sizeof *sites;i++)
         if(i<4?fades_enabled:floor_enabled)memcpy(m->base+sites[i].off,jumps+i,4);
@@ -439,51 +455,58 @@ static void patch_fps60_hardening(Module *m){
         fades_enabled?"4 positive fade clamps":"fade clamps OFF, original fcvtzs (TOTK_FPS60_FADE_CLAMP=0)",
         floor_enabled?"4 diagnostic markers; active scripted-camera subset only, exit clear/200ms expiry, guest/present 30fps floor (TOTK_FPS60_HARDENING=0 opts out)":
                       "cutscene floor off (framegen or TOTK_FPS60_HARDENING=0)");
+    return 1;
 }
 
 /* The FPS60 selects override stored min=2. Clamp their RESULTS, not the stored
  * bounds, so the game's own candidate/current update and NVN interval setter
- * stay authoritative. Installed only with startup TOTK_THERMAL_STEP=1; off
- * retains the original seven-word policy and allocates no thermal veneer.
- * Each veneer preserves incoming NZCV and x16/x17, replaying its select first.
- * The aligned literal is a single machine-word publication, with no side data. */
+ * stay authoritative. Startup TOTK_THERMAL_STEP=1 only; off allocates nothing.
+ * Preserve x16/x17 and NZCV. The floor is published only as 1 or 2.
+ * Use ADRP+LDR: the real rewritten image's private data page is about 25 MiB
+ * past this native text tail, far outside LDR-literal's +/-1 MiB range. */
 #if (defined(__ANDROID__) && defined(TOTK_ANDROID_APP)) || defined(TOTK_THERMAL_PATCH_TEST)
-static void patch_thermal_step(Module *m) {
+static int patch_thermal_step(Module *m) {
     const char *enabled = getenv("TOTK_THERMAL_STEP");
-    if (!enabled || strcmp(enabled, "1")) return;
+    if (!enabled || strcmp(enabled, "1")) return 0;
+    const char *fps=getenv("TOTK_FPS60");
+    if(fps&&!strcmp(fps,"0")){
+        fprintf(stderr,"[totk] 1.4.3 thermal-step inactive: shipping 30 FPS controller\n");return 0;
+    }
+    if(!patch_module_valid(m))return patch_refuse("thermal-step","module bounds");
     const unsigned indices[] = {1, 6, 4};
     const unsigned destinations[] = {10, 21, 12};
     enum { WORDS = 9, COUNT = 3, FLOOR_SLOT = 144 };
     uint64_t stub = ((m->text_end + 15) & ~15ULL) + 916;
     uint64_t data = ((m->file_size + 0x3fff) & ~0x3fffULL) + FLOOR_SLOT;
-    if (stub > m->size || COUNT * WORDS * 4 > m->size - stub ||
-        stub + COUNT * WORDS * 4 > ((m->text_end + 0xfff) & ~0xfffULL) ||
-        data > m->size || 4 > m->size - data)
-        runtime_fail("1.4.3 thermal veneer layout");
+    const Patch sites[]={{fps60[1].off,0},{fps60[6].off,0},{fps60[4].off,0}};
+    if(!patch_region_fits(m,stub,COUNT*WORDS*4,data,4)||
+       !patch_refs_fit(m,SITES(sites),stub,COUNT*WORDS*4,data)||
+       (((uintptr_t)m->base+data)&3))
+        return patch_refuse("thermal-step","layout/site/PC-relative range");
     for (unsigned i = 0; i < COUNT; i++) {
         uint32_t word;
         memcpy(&word, m->base + fps60[indices[i]].off, 4);
         if (word != fps60[indices[i]].replacement)
-            runtime_fail("1.4.3 thermal FPS60 select mismatch");
+            return patch_refuse("thermal-step","FPS60 select mismatch");
     }
     for (unsigned i = 0; i < COUNT * WORDS * 4; i++)
-        if (m->base[stub + i]) runtime_fail("1.4.3 thermal veneer padding in use");
+        if (m->base[stub + i]) return patch_refuse("thermal-step","veneer padding in use");
     for (unsigned i = 0; i < 4; i++)
-        if (m->base[data + i]) runtime_fail("1.4.3 thermal data padding in use");
+        if (m->base[data + i]) return patch_refuse("thermal-step","data padding in use");
     uint32_t code[COUNT * WORDS], jumps[COUNT];
     for (unsigned i = 0; i < COUNT; i++) {
         uint64_t at = stub + i * WORDS * 4;
-        int64_t delta = (int64_t)data - (int64_t)(at + 12);
-        if ((delta & 3) || delta < -(1 << 20) || delta >= (1 << 20))
-            runtime_fail("1.4.3 thermal literal outside range");
         unsigned d = destinations[i], index = indices[i];
+        uintptr_t floor_address=(uintptr_t)m->base+data;
         uint32_t veneer[] = {
             fps60[index].replacement,
-            0xa9bf47f0, 0xd53b4210, /* save x16/x17; mrs x16,nzcv */
-            0x18000011u | (((uint32_t)(delta >> 2) & 0x7ffff) << 5),
-            0x6b11001fu | (d << 5), /* cmp wD,w17 (floor) */
-            0x1a912000u | (d << 5) | d, /* csel wD,wD,w17,hs */
-            0xd51b4210, 0xa8c147f0, /* msr nzcv,x16; restore x16/x17 */
+            0xa9bf47f0, /* save x16/x17; all following instructions retain NZCV */
+            adrp(17,(uintptr_t)m->base+at+8,floor_address),
+            0xb9400231u|((uint32_t)(floor_address&0xfff)/4<<10),
+            0x53017c10u|(d<<5), /* lsr w16,wD,#1: retain every result >=2 */
+            0x35000050,         /* cbnz w16,restore */
+            0x2a1103e0u|d,      /* mov wD,w17: max(0 or 1,published 1 or 2) */
+            0xa8c147f0, /* restore x16/x17 */
             branch(at + 32, fps60[index].off + 4),
         };
         memcpy(code + i * WORDS, veneer, sizeof veneer);
@@ -495,6 +518,9 @@ static void patch_thermal_step(Module *m) {
     for (unsigned i = 0; i < COUNT; i++)
         memcpy(m->base + fps60[indices[i]].off, jumps + i, 4);
     runtime_thermal_bind((_Atomic uint32_t *)(void *)(m->base + data));
+    fprintf(stderr,"[totk] 1.4.3 thermal-step applied: three veneers +%#llx; ADRP floor +%#llx\n",
+            (unsigned long long)stub,(unsigned long long)data);
+    return 1;
 }
 #endif
 /* The actor animation update has a second, unscaled clock for cloth/hair
@@ -514,12 +540,7 @@ static void patch_thermal_step(Module *m) {
 static void patch_secondary_animation(Module *m,uint64_t data,uint64_t stub){
     const char *enabled=getenv("TOTK_CLOTH_REALTIME");
     if(enabled&&!strcmp(enabled,"0"))return;   /* diagnostic comparison */
-    const Patch sites[]={
-        {0x246eac,0}, /* fmul s0,s10,s0: inline clock */
-        {0x345904,0}, /* fmul s1,s0,s1: inline clock */
-        {0x24944c,0}, /* bl 0x2a0e40: actor with transform override */
-        {0x28bc98,0}, /* bl 0x2a0e40: includes both transform branches */
-    };
+    const Patch sites[]={ MOD_BUILTIN_CLOTH(MOD_PATCH_ROW) };
     enum { WORDS=19 };
     if(stub+WORDS*4>((m->text_end+0x3fff)&~0x3fffULL)||data+8>m->size)
         runtime_fail("1.4.3 secondary animation patch layout");
@@ -576,9 +597,7 @@ static void patch_realtime(Module *m){
     size_t veneer_bytes=capture?20:16;
     if(data+0x4000!=m->size||stub+veneer_bytes>((m->text_end+0x3fff)&~0x3fffULL)||
        (capture&&stub+veneer_bytes>((m->text_end+0xfff)&~0xfffULL)))runtime_fail("1.4.3 frame-step patch layout");
-    const Patch guards[]={
-        {0x3e5658,0},{0x2daa54,0},{0x2daa58,0},
-        {0x2daa6c,0},{0x2daa70,0},{0x2daa74,0},{0x2daa78,0}};
+    const Patch guards[]={ MOD_BUILTIN_REALTIME(MOD_PATCH_ROW) };
     uint32_t orig[sizeof guards/sizeof *guards]={0};
 #if TARGET_OS_IPHONE
     memcpy(orig,m->base+stub+8,4);   /* patched at export: the fmul the embedded veneer replays */
@@ -635,7 +654,7 @@ static void patch_slowmo_bounce(Module *m){
     memcpy(orig,m->base+stub,4);memcpy(orig+1,m->base+0x562a68,8);
     if(!code_guard_words(orig,3,guards_sha256))runtime_fail("1.4.3 embedded bounce patch mismatch");
 #else
-    const Patch guards[]={{0x562a64,0},{0x562a68,0},{0x562a6c,0}};
+    const Patch guards[]={ MOD_BUILTIN_BOUNCE(MOD_PATCH_ROW) };
     if(!code_guard(m,SITES(guards),orig,guards_sha256))runtime_fail("1.4.3 bounce check: original instruction mismatch");
 #endif
     uint32_t veneer[]={orig[0],      /* the original ldr s0, [x9, #0x28]: X+0x28 */
@@ -679,24 +698,7 @@ static void patch_shadow_res(Module *m){
     if(!strcmp(e,"288"))n=288;
     else if(!strcmp(e,"256"))n=256;
     else runtime_fail("TOTK_SHADOW_RES must be 0, 288 or 256");
-    const Patch sites[]={
-        {0x6835a4,0x5280000b|(n<<5)}, /* mov w11,#N */
-        {0x6835a8,0x14000017},        /* skip width modulation */
-        {0x683604,0},                /* original round-up to 8 */
-        {0x683608,0},
-        {0x68360c,0},
-        {0x683610,0},                /* original packed size / 8 */
-        {0x683614,0},                /* original matching size */
-        {0x683618,0},
-        {0x68361c,0},                /* pack height from size / 8 */
-        {0x683620,0},                /* packed width+height */
-        {0x683624,0},                /* dependent width */
-        {0x683628,0},                /* height from packed state */
-        {0x68362c,0},
-        {0x683630,0},
-        {0x683634,0},
-        {0x683638,0},                /* dependent aligned height */
-    };
+    const Patch sites[]={ MOD_BUILTIN_SHADOW_RES(MOD_PATCH_ROW) };
     uint32_t orig[sizeof sites/sizeof *sites];
     verify_render_sites(m,sites,sizeof sites/sizeof *sites,orig,"1d9a11cd182e68bf029ca220faf8ca1e446b8bbb3324b88f6a3da6c8a64df603");
     for(unsigned i=0;i<2;i++)memcpy(m->base+sites[i].off,&sites[i].replacement,4);
@@ -707,7 +709,9 @@ static void patch_fxaa(Module *m){
     const char *e=getenv("TOTK_FXAA");
     if(!e||!*e||!strcmp(e,"1"))return;
     if(strcmp(e,"0"))runtime_fail("TOTK_FXAA must be 0 or 1");
-    const Patch site={0x586944,0x3906301f};
+#define MOD_SINGLE_PATCH(off,word) {off,word}
+    const Patch site=MOD_BUILTIN_FXAA(MOD_SINGLE_PATCH);
+#undef MOD_SINGLE_PATCH
     uint32_t orig;
     verify_render_sites(m,&site,1,&orig,"67a0d425317efa36a5b590557e57a87ac540de0eeef04c1076b974aae86a42cb");
     memcpy(m->base+site.off,&site.replacement,4);
@@ -725,11 +729,7 @@ static void patch_far_clamp(Module *m){
      * No GPR, LR or NZCV is touched. Keep the controller's render-camera far
      * value consistent with the projection it publishes at +0x628c38. */
     uint64_t stub=((m->text_end+15)&~15ULL)+288;
-    const Patch sites[]={
-        {0x628c20,0}, {0x628c28,0},
-        {0x628c30,0}, {0x628c34,0},
-        {0x628c38,0}, {0x628c3c,0},
-    };
+    const Patch sites[]={ MOD_BUILTIN_FAR(MOD_PATCH_ROW) };
     enum { CODE_WORDS=8 };
     if(stub>m->size||CODE_WORDS*4>m->size-stub||
        stub+CODE_WORDS*4>((m->text_end+0xfff)&~0xfffULL))
@@ -767,16 +767,7 @@ static void patch_shadow_cascades(Module *m){
     if(strlen(e)!=1||e[0]<'1'||e[0]>'3')runtime_fail("TOTK_SHADOW_CASCADES must be 0 (unchanged), 1, 2 or 3");
     unsigned n=(unsigned)(e[0]-'0');
     uint64_t stub=((m->text_end+15)&~15ULL)+352;
-    const Patch sites[]={
-        {0x683418,0}, /* ldr w15,[x0,#0xfc]: configured count */
-        {0x6834f8,0}, /* mov w16,w15: ordinary active count */
-        {0x6834fc,0}, /* rejoin point of every forced-count path */
-        {0x683500,0}, /* mov w6,#0xbb0: replaced, replayed in the veneer */
-        {0x683504,0}, /* strb w16,[x17,#0xc]!: first publication */
-        {0x683518,0}, /* cmp w4,w1: flags redefined before the csel */
-        {0x68351c,0}, /* csel w4,w1,wzr,hi */
-        {0x68362c,0}, /* str w15,[x16,#0x4d8]: descriptor count */
-    };
+    const Patch sites[]={ MOD_BUILTIN_CASCADES(MOD_PATCH_ROW) };
     enum { CODE_WORDS=7 };
     if(stub>m->size||CODE_WORDS*4>m->size-stub||
        stub+CODE_WORDS*4>((m->text_end+0xfff)&~0xfffULL))
@@ -812,15 +803,7 @@ static void patch_point_shadows(Module *m){
     char *end;long n=strtol(e,&end,10);
     if(end==e||*end||n<0||n>64)runtime_fail("TOTK_POINT_SHADOWS must be unset or 0..64 (budget cap; 0 is a diagnostic)");
     uint64_t stub=((m->text_end+15)&~15ULL)+384;
-    const Patch sites[]={
-        {0xb866b0,0}, /* bl accessor 0xb87550 */
-        {0xb866b4,0}, /* ldr w1,[x0]: budget, replaced and replayed */
-        {0xb866b8,0}, /* mov x0,x23 */
-        {0xb866bc,0}, /* mov x2,x20 */
-        {0xb866c0,0}, /* mov x3,x19 */
-        {0xb866c4,0}, /* bl pool init 0xb89878 */
-        {0xb87574,0}, /* accessor: add x0,x19,#0x4c */
-    };
+    const Patch sites[]={ MOD_BUILTIN_POINT(MOD_PATCH_ROW) };
     enum { CODE_WORDS=5 };
     if(stub>m->size||CODE_WORDS*4>m->size-stub||
        stub+CODE_WORDS*4>((m->text_end+0xfff)&~0xfffULL))
@@ -844,7 +827,7 @@ static void patch_point_shadows(Module *m){
 }
 
 /* The predictor's GPU stress time unit (16666.666 us, a float in main's data). */
-static const Patch DRS_TIME_UNIT[]={{0x2d02094,0}};
+static const Patch DRS_TIME_UNIT[]={ MOD_BUILTIN_DRS_UNIT(MOD_PATCH_ROW) };
 static const char DRS_TIME_UNIT_SHA256[]="2ba64480db226174427cab3b3d43e54926077f4c9ef770207277488fe4386089";
 /* DRS consumes GPU queue-span stress in percent of one 60-Hz tick, NOT ms:
  * main+a1b90..a1bb8 converts timestamp ns to us, then *100/16666.666.
@@ -852,36 +835,32 @@ static const char DRS_TIME_UNIT_SHA256[]="2ba64480db226174427cab3b3d43e54926077f
  * Cap that comparison operand to 100 (16.667 ms); keep an already tighter
  * budget, actual measurements, cost mirror, scale palette and hysteresis.
  * Both ordinary and reset decisions call this one predictor. */
-static void patch_drs60(Module *m){
+static int patch_drs60(Module *m){
     const char *e=getenv("TOTK_DRS60");
-    if(!e||!*e||!strcmp(e,"0"))return;
-    if(strcmp(e,"1"))runtime_fail("TOTK_DRS60 must be 0 or 1");
+    if(!e||!*e||!strcmp(e,"0"))return 0;
+    if(strcmp(e,"1"))return patch_refuse("DRS60","TOTK_DRS60 must be 0 or 1");
     const char *fps=getenv("TOTK_FPS60");
     if(fps&&!strcmp(fps,"0")){
         fprintf(stderr,"[totk] TOTK_DRS60=1 ignored: shipping 30 FPS controller (TOTK_FPS60=0)\n");
-        return;
+        return 0;
     }
+    if(!patch_module_valid(m))return patch_refuse("DRS60","module bounds");
     uint64_t stub=((m->text_end+15)&~15ULL)+320;
-    const Patch sites[]={
-        {0x584e84,0}, /* ldr s17,[x8,#0xc]: native budget */
-        {0x584e88,0}, /* fcmp s21,s17: predicted GPU stress */
-        {0x584e8c,0}, /* str s21,[x8,#0x10]: actual cost mirror */
-        {0x584e90,0}, /* below-budget full-quality path */
-        {0x584790,0}, /* ordinary update calls predictor */
-        {0x584b68,0}, /* reset update calls same predictor */
-        {0x0a1bb0,0}, /* GPU us * 100 */
-        {0x0a1bb4,0}, /* / 16666.666 us */
-    };
+    const Patch sites[]={ MOD_BUILTIN_DRS60(MOD_PATCH_ROW) };
     enum { CODE_WORDS=5 };
-    if(stub>m->size||CODE_WORDS*4>m->size-stub||
-       stub+CODE_WORDS*4>((m->text_end+0xfff)&~0xfffULL))
-        runtime_fail("1.4.3 DRS60 veneer layout");
+    if(!patch_region_fits(m,stub,CODE_WORDS*4,0,0)||
+       !patch_refs_fit(m,SITES(sites),stub,CODE_WORDS*4,0))
+        return patch_refuse("DRS60","layout/site/PC-relative range");
     uint32_t orig[sizeof sites/sizeof *sites];
-    verify_render_sites(m,sites,sizeof sites/sizeof *sites,orig,"b33749330db7c306c70881258fc4bbb70b0913391d6694840f31f60677e93c68");
+#if TARGET_OS_IPHONE
+    return patch_refuse("DRS60","requires writable code");
+#endif
+    if(!code_guard(m,SITES(sites),orig,"b33749330db7c306c70881258fc4bbb70b0913391d6694840f31f60677e93c68"))
+        return patch_refuse("DRS60","original instruction mismatch");
     if(DRS_TIME_UNIT[0].off>m->file_size||m->file_size-DRS_TIME_UNIT[0].off<4||DRS_TIME_UNIT[0].off>m->size||m->size-DRS_TIME_UNIT[0].off<4)
-        runtime_fail("1.4.3 DRS60 time-unit constant outside module");
+        return patch_refuse("DRS60","time-unit constant outside module");
     uint32_t unit;
-    if(!code_guard(m,SITES(DRS_TIME_UNIT),&unit,DRS_TIME_UNIT_SHA256))runtime_fail("1.4.3 DRS60 GPU stress time-unit mismatch");
+    if(!code_guard(m,SITES(DRS_TIME_UNIT),&unit,DRS_TIME_UNIT_SHA256))return patch_refuse("DRS60","GPU stress time-unit mismatch");
     /* s22 is predictor-local caller-saved scratch: each candidate loop writes
      * it before reading it. s17 was the original destination; no GPR, LR,
      * stack or flags is changed before the original comparison resumes. */
@@ -893,11 +872,12 @@ static void patch_drs60(Module *m){
     };
     uint32_t jump=branch(0x584e84,stub);
     for(size_t i=0;i<sizeof code;i++)if(m->base[stub+i])
-        runtime_fail("1.4.3 DRS60 veneer padding not empty");
+        return patch_refuse("DRS60","veneer padding not empty");
     memcpy(m->base+stub,code,sizeof code);
     memcpy(m->base+sites[0].off,&jump,4);
     fprintf(stderr,"[totk] 1.4.3 TOTK_DRS60=1 applied: native predicted GPU queue-span budget=min(original,100%% of 16.667 ms); main+0x584e84 %08x -> %08x, veneer +%#llx; native palette/hysteresis retained\n",
             orig[0],jump,(unsigned long long)stub);
+    return 1;
 }
 
 /* Separate from DRS60: a mutable operand, never mutable executable text.
@@ -918,41 +898,38 @@ void runtime_drs_framegen_budget(double ms){
 uint64_t runtime_drs_framegen_level(void){
     return drs_framegen_sample?atomic_load_explicit(drs_framegen_sample,memory_order_acquire):0;
 }
-static void patch_drs_framegen(Module *m){
+static int patch_drs_framegen(Module *m){
     const char *e=getenv("TOTK_DRS_FRAMEGEN"),*diag=getenv("TOTK_FRAMEGEN_DIAG");
     int on=e&&!strcmp(e,"1"),sample=diag&&!strcmp(diag,"1");
-    if(e&&strcmp(e,"0")&&strcmp(e,"1"))runtime_fail("TOTK_DRS_FRAMEGEN must be 0 or 1");
+    if(e&&strcmp(e,"0")&&strcmp(e,"1"))return patch_refuse("DRS framegen","TOTK_DRS_FRAMEGEN must be 0 or 1");
     const char *fg=getenv("TOTK_FRAMEGEN"),*fps=getenv("TOTK_FPS60");
     if(!fg||strcmp(fg,"locked")||!fps||strcmp(fps,"0")){
         if(on)fprintf(stderr,"[totk] TOTK_DRS_FRAMEGEN=1 ignored: requires locked framegen and TOTK_FPS60=0\n");
-        return;
+        return 0;
     }
-    if(!on&&!sample)return;
+    if(!on&&!sample)return 0;
+    if(!patch_module_valid(m))return patch_refuse("DRS framegen","module bounds");
     uint64_t data=(m->file_size+0x3fff)&~0x3fffULL;
     uint64_t stub=((m->text_end+15)&~15ULL)+352,level_stub=stub+32;
-    const Patch sites[]={
-        {0x584e84,0},{0x584e88,0},
-        {0x584e8c,0},{0x584e90,0},
-        {0x584790,0},{0x584b68,0},
-        {0x0a1bb0,0},{0x0a1bb4,0},
-        {0x5848a8,0}, /* mov w9,w23: selected scale; x19 still manager */
-        {0x5848ac,0}, /* then restore manager/callee-saved registers */
-        {0x5848b0,0}, /* packed return flags | scale */
-    };
-    if(data>m->size||DRS_FRAMEGEN_SAMPLE_SLOT+8>m->size-data||level_stub+32>((m->text_end+0xfff)&~0xfffULL)||
-       level_stub>m->size||32>m->size-level_stub)
-        runtime_fail("1.4.3 DRS framegen patch layout");
+    const Patch sites[]={ MOD_BUILTIN_FRAMEGEN(MOD_PATCH_ROW) };
+    if(!patch_region_fits(m,stub,64,data,DRS_FRAMEGEN_SAMPLE_SLOT+8)||
+       !patch_refs_fit(m,SITES(sites),stub,64,data))
+        return patch_refuse("DRS framegen","layout/site/PC-relative range");
     uint32_t orig[sizeof sites/sizeof *sites];
-    verify_render_sites(m,sites,sizeof sites/sizeof *sites,orig,"be02b6cf05e6445af876956d5d10a831818e69c5c97d1b1a884bf304ac4d0c3f");
+#if TARGET_OS_IPHONE
+    return patch_refuse("DRS framegen","requires writable code");
+#endif
+    if(!code_guard(m,SITES(sites),orig,"be02b6cf05e6445af876956d5d10a831818e69c5c97d1b1a884bf304ac4d0c3f"))
+        return patch_refuse("DRS framegen","original instruction mismatch");
     uint32_t unit;
     if(m->file_size<DRS_TIME_UNIT[0].off+4||m->size<DRS_TIME_UNIT[0].off+4)
-        runtime_fail("1.4.3 DRS framegen time-unit constant outside module");
-    if(!code_guard(m,SITES(DRS_TIME_UNIT),&unit,DRS_TIME_UNIT_SHA256))runtime_fail("1.4.3 DRS framegen GPU stress time-unit mismatch");
+        return patch_refuse("DRS framegen","time-unit constant outside module");
+    if(!code_guard(m,SITES(DRS_TIME_UNIT),&unit,DRS_TIME_UNIT_SHA256))return patch_refuse("DRS framegen","GPU stress time-unit mismatch");
     for(unsigned i=0;i<64;i++)if(m->base[stub+i])
-        runtime_fail("1.4.3 DRS framegen veneer padding not empty");
+        return patch_refuse("DRS framegen","veneer padding not empty");
     for(unsigned i=DRS_FRAMEGEN_CAP_SLOT;i<DRS_FRAMEGEN_SAMPLE_SLOT+8;i++)
         if((i<DRS_FRAMEGEN_CAP_SLOT+8||i>=DRS_FRAMEGEN_SAMPLE_SLOT)&&m->base[data+i])
-            runtime_fail("1.4.3 DRS framegen data padding not empty");
+            return patch_refuse("DRS framegen","data padding not empty");
     uint32_t code[]={
         orig[0],0xf81f0fe9, /* the original load; save x9, aligned stack */
         adrp(9,(uintptr_t)m->base+stub+8,(uintptr_t)m->base+data),
@@ -966,19 +943,21 @@ static void patch_drs_framegen(Module *m){
         0xf9000000u|((DRS_FRAMEGEN_SAMPLE_SLOT/8)<<10)|(10<<5)|11, /* str x11,[x10,#sample] */
         0xa8c12fea,branch(level_stub+28,0x5848ac),
     };
+    uint32_t cap_jump=branch(0x584e84,stub),level_jump=branch(0x5848a8,level_stub);
     if(on){
-        uint32_t native=0x7f7fffff,jump=branch(0x584e84,stub);
+        uint32_t native=0x7f7fffff,jump=cap_jump;
         memcpy(m->base+data+DRS_FRAMEGEN_CAP_SLOT,&native,4);
         memcpy(m->base+stub,code,sizeof code);memcpy(m->base+0x584e84,&jump,4);
         drs_framegen_cap=(_Atomic uint32_t *)(void *)(m->base+data+DRS_FRAMEGEN_CAP_SLOT);
         fprintf(stderr,"[totk] 1.4.3 TOTK_DRS_FRAMEGEN=1 applied: mutable min(native,published) predicted GPU budget; starts native, backend clamps active target to 24..30 ms; palette/floor/hysteresis unchanged\n");
     }
     if(sample){
-        uint32_t jump=branch(0x5848a8,level_stub);
+        uint32_t jump=level_jump;
         memcpy(m->base+level_stub,level,sizeof level);memcpy(m->base+0x5848a8,&jump,4);
         drs_framegen_sample=(_Atomic uint64_t *)(void *)(m->base+data+DRS_FRAMEGEN_SAMPLE_SLOT);
         fprintf(stderr,"[totk] 1.4.3 DRS framegen DIAG: selected native priority/scale snapshot at data+%u, disjoint from camera aspect +%u (no host reads of guest manager)\n",DRS_FRAMEGEN_SAMPLE_SLOT,ASPECT_DATA_SLOT);
     }
+    return 1;
 }
 #if TARGET_OS_OSX   /* Mac diagnostics (Mach thread debug state) */
 /* High-frame-rate diagnostics (Mac, TOTK_INPUT_FILE commands). Such bugs sit in game code that compares the game's time
@@ -1041,6 +1020,79 @@ void runtime_diag_xpoke(unsigned off,float value){
     fprintf(stderr,"[totk] xpoke X+%#x: %g -> %g\n",off,old,value);
 }
 #endif
+/* Quick-menu capture admission: reproduce PR #44's armed OR requested gate,
+   including w9 scratch use. Our former visibility guard excluded the
+   hidden-pending window and suppressed the observed Odin fix.
+   This is not synchronization: update prepares state after arming, and the
+   native completion can republish requests. Default on only on Android;
+   exact =0 retains native admission without writing guest code. iOS export
+   and the phone runtime must never bake/install this optional patch. */
+enum { MENU_CAPTURE_STUB = 276, MENU_CAPTURE_TAIL = 340,
+       MENU_CAPTURE_HEAD_WORDS = 3, MENU_CAPTURE_TAIL_WORDS = 2 };
+static _Atomic int menu_capture_state=-1;
+int runtime_menu_capture_state(void){
+    return atomic_load_explicit(&menu_capture_state,memory_order_acquire);
+}
+static int patch_menu_capture(Module *m){
+    atomic_store_explicit(&menu_capture_state,-1,memory_order_release);
+#if TARGET_OS_IPHONE
+    (void)m;
+    atomic_store_explicit(&menu_capture_state,0,memory_order_release);
+    fprintf(stderr,"[totk] 1.4.3 menu capture fix inactive: iOS runtime\n");
+    return 0;
+#else
+    const char *e=getenv("TOTK_MENU_CAPTURE_FIX");
+    if(getenv("TOTK_EXPORT_IOS")){
+        atomic_store_explicit(&menu_capture_state,0,memory_order_release);
+        fprintf(stderr,"[totk] 1.4.3 menu capture fix inactive: iOS export\n");
+        return 0;
+    }
+    if((!e&&!TOTK_ANDROID)||(e&&strcmp(e,"1"))){
+        atomic_store_explicit(&menu_capture_state,0,memory_order_release);
+        if(!e)fprintf(stderr,"[totk] 1.4.3 menu capture fix inactive: non-Android default\n");
+        else fprintf(stderr,"[totk] 1.4.3 menu capture experiment off (unset or TOTK_MENU_CAPTURE_FIX=1 enables)\n");
+        return 0;
+    }
+    const uint64_t site=0x105bbcc;
+    const Patch guards[]={ MOD_BUILTIN_MENU(MOD_PATCH_ROW) };
+    uint32_t orig[2];
+    if(!patch_module_valid(m)||m->text_end<site+8){
+        return patch_refuse("menu capture fix","text bounds");
+    }
+    /* The real text tail has only 1024 bytes. Use two existing gaps:
+       +276..288 after bounce, +340..348 after DRS60. One extra branch
+       joins them, leaving DRS/framegen, hardening and thermal-step intact. */
+    uint64_t base=(m->text_end+15)&~15ULL;
+    uint64_t stub=base+MENU_CAPTURE_STUB,tail=base+MENU_CAPTURE_TAIL;
+    if(tail>m->size||MENU_CAPTURE_TAIL_WORDS*4>m->size-tail||
+       tail+MENU_CAPTURE_TAIL_WORDS*4>((m->text_end+0xfff)&~0xfffULL)||
+       stub-site>=(1u<<27)||tail+4-(site+4)>(1u<<27)){
+        return patch_refuse("menu capture fix","veneer layout/range");
+    }
+    if(!code_guard(m,SITES(guards),orig,"a5e2a3003d86bfbb936dc67e51990369aea8bf463786eea310b99463fc3a901d")){
+        return patch_refuse("menu capture fix","original instruction mismatch");
+    }
+    for(unsigned i=0;i<MENU_CAPTURE_HEAD_WORDS*4;i++)if(m->base[stub+i]){
+        return patch_refuse("menu capture fix","veneer space in use");
+    }
+    for(unsigned i=0;i<MENU_CAPTURE_TAIL_WORDS*4;i++)if(m->base[tail+i]){
+        return patch_refuse("menu capture fix","veneer space in use");
+    }
+    const uint32_t head[]={orig[0],       /* ldrb w8,[x0,#0xd5]: armed */
+        0x39435009,                       /* ldrb w9,[x0,#0xd4]: requested */
+        branch(stub+8,tail)};
+    const uint32_t end[]={0x2a090108,     /* orr w8,w8,w9: original admission */
+        branch(tail+4,site+4)};
+    uint32_t word=branch(site,stub);     /* validate every branch before any write */
+    memcpy(m->base+stub,head,sizeof head);
+    memcpy(m->base+tail,end,sizeof end);
+    memcpy(m->base+site,&word,4);
+    atomic_store_explicit(&menu_capture_state,1,memory_order_release);
+    fprintf(stderr,"[totk] 1.4.3 menu capture experiment: armed or requested pane (original admission), veneers +%#llx/+%#llx\n",
+            (unsigned long long)stub,(unsigned long long)tail);
+#endif
+    return 1;
+}
 static void patch_output_res(Module *m);
 static void patch_render_res(Module *m);
 void runtime_game_patches(Module *m) {
@@ -1058,10 +1110,11 @@ void runtime_game_patches(Module *m) {
     patch_fxaa(m);
     patch_drs60(m);
     patch_drs_framegen(m);
+    patch_menu_capture(m);
 #if TARGET_OS_OSX   /* Mac diagnostics (Mach thread debug state) */
     diag_main=m;   /* frmwatch / xpoke */
 #endif
-    { static const uint64_t sites[] = {0x628c74, 0xb43460, 0x1ff04f4, 0x253fbb0};   /* camera update and setup, viewport x2 */
+    { static const uint64_t sites[] = { MOD_BUILTIN_ASPECT(MOD_OFFSET_ROW) };
       aspect_install(m, "1.4.3", sites, 4, ((m->text_end + 15) & ~15ULL) + 48,   /* after the two veneers above */
                      (m->file_size + 0x3fff) & ~0x3fffULL); }
     const char *enabled = getenv("TOTK_FPS60");
@@ -1171,9 +1224,7 @@ static void patch_output_res(Module *m){
      * adaptive capture store, and before the aspect veneers at +48. */
     uint64_t data=(m->file_size+0x3fff)&~0x3fffULL,stub=((m->text_end+15)&~15ULL)+20;
     if(data+0x4000!=m->size||stub+28>((m->text_end+0x3fff)&~0x3fffULL))runtime_fail("1.4.3 output patch layout");
-    const Patch guards[]={
-        {0xbdb578,0},{0xbdb584,0},
-        {0x3dcb28,0},{0x3dcb2c,0},{0x3dcb30,0}};
+    const Patch guards[]={ MOD_BUILTIN_OUTPUT(MOD_PATCH_ROW) };
     uint32_t orig[sizeof guards/sizeof *guards]={0};
 #if TARGET_OS_IPHONE
     memcpy(orig+2,m->base+stub+16,4);   /* patched at export: the lsr the embedded veneer replays */
@@ -1249,12 +1300,7 @@ static void patch_render_res(Module *m){
 #endif
     uint64_t data=(m->file_size+0x3fff)&~0x3fffULL;
     if(data+24>m->size)runtime_fail("1.4.3 render-resolution patch layout");
-    const Patch sites[]={
-        {0x585e48,0},
-        {0x585e50,0x2d420460},
-        {0x585e54,0},          /* the original store from +0x585e50, one instruction later */
-        {0x585e60,0xbd0cca61},
-    };
+    const Patch sites[]={ MOD_BUILTIN_RENDER(MOD_PATCH_ROW) };
     static const char sites_sha256[]="1cf3b3a9738a2fefcfdb27badff1ac43b43722394f7e82dd9a2bd6af19eddaa2";
     uint32_t orig[sizeof sites/sizeof *sites];
     int original=code_guard(m,SITES(sites),orig,sites_sha256);

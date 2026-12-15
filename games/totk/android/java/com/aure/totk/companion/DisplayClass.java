@@ -27,8 +27,12 @@ public final class DisplayClass {
 
     /** Whether this display is a built-in panel of the device. */
     public static boolean builtIn(Screen s, String mainPnp) {
-        if (s.sink == SINK_BUILT_IN) return true;
-        return s.sink == SINK_UNKNOWN && mainPnp != null && !mainPnp.isEmpty() && mainPnp.equals(s.pnp);
+        return builtIn(s.sink, s.pnp, mainPnp);
+    }
+    /** Allocation-free form for a single display-power notification. */
+    public static boolean builtIn(int sink, String pnp, String mainPnp) {
+        if (sink == SINK_BUILT_IN) return true;
+        return sink == SINK_UNKNOWN && mainPnp != null && !mainPnp.isEmpty() && mainPnp.equals(pnp);
     }
     /** The id of the first usable built-in panel, or -1: the only display the companion presents on. */
     public static int select(Screen[] screens, String mainPnp) {

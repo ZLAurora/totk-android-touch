@@ -36,6 +36,11 @@ public final class StorageLocation {
     static File privateDir(Context context) { return new File(context.getFilesDir(), "game"); }
     /** The internal app folder (Android/data) that versions before private storage used; null if Android has none. */
     static File legacyDir(Context context) { return context.getExternalFilesDir(null); }
+    /** Shared app-owned inbox: writable without All files access, including while the game is private. */
+    static File modInbox(Context context) {
+        File external = context.getExternalFilesDir(null);
+        return external == null ? null : new File(external, "mods-inbox");
+    }
 
     /** On the first start of this version: an existing install in the old internal app folder stays the game folder (still
      * playable) until it is moved; anything else uses private storage. Runs once; cheap afterwards. */

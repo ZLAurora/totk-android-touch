@@ -106,6 +106,19 @@ JNIEXPORT jstring JNICALL Java_com_aure_totk_setup_NativeSetup_inspect(JNIEnv *e
     free(req);
     return result(env, json);
 }
+JNIEXPORT jstring JNICALL Java_com_aure_totk_setup_NativeSetup_modsPreflight(JNIEnv *env,jclass cls,jstring request) {
+    (void)cls;size_t len=0;char *req=utf8_of(env,request,&len);if(!req)return result(env,NULL);
+    char *json=setup_mods_preflight_json(req,len,NULL);free(req);return result(env,json);
+}
+JNIEXPORT jstring JNICALL Java_com_aure_totk_setup_NativeSetup_modsInspectPatch(JNIEnv *env,jclass cls,jstring request) {
+    (void)cls;size_t len=0;char *req=utf8_of(env,request,&len);if(!req)return result(env,NULL);
+    char *json=setup_mods_inspect_json(req,len);free(req);return result(env,json);
+}
+JNIEXPORT jstring JNICALL Java_com_aure_totk_setup_NativeSetup_modsPrepareSafety(JNIEnv *env,jclass cls,jstring request,jobject listener) {
+    (void)cls;size_t len=0;char *req=utf8_of(env,request,&len);if(!req)return result(env,NULL);
+    Listener l=listener_of(env,listener);atomic_store(&cancel_flag,0);
+    char *json=setup_mods_prepare_json(req,len,on_progress,&l,&cancel_flag);free(req);return result(env,json);
+}
 JNIEXPORT void JNICALL Java_com_aure_totk_setup_NativeSetup_cancel(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     atomic_store(&cancel_flag, 1);

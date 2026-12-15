@@ -48,13 +48,15 @@ public class Context {
     'android/content/Intent.java': '''package android.content;
 public class Intent {
     public static final String ACTION_VIEW = "view";
+    private final java.util.Map<String, Boolean> booleans = new java.util.HashMap<>();
     public Intent() {}
     public Intent(Context context, Class<?> target) {}
     public Intent setAction(String value) { return this; }
-    public Intent putExtra(String name, boolean value) { return this; }
+    public Intent putExtra(String name, boolean value) { booleans.put(name, value); return this; }
     public Intent setClassName(Context context, String name) { return this; }
     public Intent putExtra(String name, String value) { return this; }
-    public boolean getBooleanExtra(String name, boolean fallback) { return fallback; }
+    public boolean getBooleanExtra(String name, boolean fallback) { return booleans.getOrDefault(name, fallback); }
+    public void removeExtra(String name) { booleans.remove(name); }
 }''',
     'android/content/res/Configuration.java': 'package android.content.res; public final class Configuration {}',
     'com/aure/totk/GameLaunch.java': '''package com.aure.totk;
@@ -62,6 +64,11 @@ public final class GameLaunch {
     static final String OPEN_SETTINGS = "com.aure.totk.OPEN_SETTINGS";
     static boolean onMainScreen(Object activity) { return true; }
     static void start(Object activity) {}
+}''',
+    'com/aure/totk/GameDisplaySleep.java': '''package com.aure.totk;
+final class GameDisplaySleep {
+    GameDisplaySleep(Object a, java.util.function.Consumer<Boolean> c) {}
+    void refresh() {} void close() {}
 }''',
     'com/aure/totk/setup/SetupActivity.java': '''package com.aure.totk.setup;
 public final class SetupActivity {
@@ -78,6 +85,13 @@ public final class UpdatePrompt {
     public static void show(android.app.Activity activity, String version, java.util.function.Consumer<Boolean> answer) {
         throw new AssertionError("update networking is outside this companion fixture");
     }
+}''',
+    'com/aure/totk/setup/BootProgress.java': '''package com.aure.totk.setup;
+public final class BootProgress {
+    public interface Source { String read(long[] counts); }
+    public BootProgress(android.app.Activity activity, Source source, Runnable onFinished) {}
+    public void resume() {}
+    public void pause() {}
 }''',
     'android/os/Build.java': '''package android.os;
 public final class Build {
@@ -109,7 +123,14 @@ public class View {
 }''',
     'android/view/Window.java': '''package android.view;
 public class Window {
+    private WindowManager.LayoutParams attributes = new WindowManager.LayoutParams();
     public View getDecorView() { return new View(); }
+    public WindowManager.LayoutParams getAttributes() { return attributes; }
+    public void setAttributes(WindowManager.LayoutParams value) { attributes = value; }
+}''',
+    'android/view/WindowManager.java': '''package android.view;
+public interface WindowManager {
+    class LayoutParams { public float preferredRefreshRate; }
 }''',
     'android/app/Activity.java': 'package android.app; public class Activity extends android.content.Context {}',
     'android/app/NativeActivity.java': '''package android.app;
@@ -119,9 +140,11 @@ import android.view.Window;
 public class NativeActivity extends Activity {
     public static Runnable initialize, destroy;
     public static boolean initialized;
+    private android.content.Intent intent = new android.content.Intent();
+    public android.content.Intent getIntent() { return intent; }
     protected void onCreate(Bundle state) { initialize.run(); initialized = true; }
     protected void onNewIntent(android.content.Intent intent) {}
-    public void setIntent(android.content.Intent intent) {}
+    public void setIntent(android.content.Intent intent) { this.intent = intent; }
     public void onConfigurationChanged(android.content.res.Configuration config) {}
     protected void onResume() {}
     protected void onPause() {}
@@ -145,8 +168,26 @@ public final class SaveMirror {
     public static final class Watcher {
         public static Watcher start(Context context) { return null; }
         public void flush() {}
+        public void resumed() {}
         public void close(long waitMs) {}
     }
+}''',
+    'com/aure/totk/ExitNotice.java': '''package com.aure.totk;
+final class ExitNotice {
+    static void attach(android.content.Context context) {}
+    static void nativeEvent(int event, byte[] log, byte[] data) {}
+    void resume(android.app.Activity activity, java.util.function.BooleanSupplier ready, java.util.function.Consumer<Boolean> visible) {}
+    void pause() {}
+}''',
+    'com/aure/totk/GameHold.java': '''package com.aure.totk;
+final class GameHold {
+    static void initialize() {
+        if (!android.app.NativeActivity.initialized) throw new AssertionError("hold initialized before NativeActivity");
+    }
+    static void resumed() {}
+    static void paused(android.content.Context context) {}
+    static void updatePause() {}
+    static void destroyed() {}
 }''',
     'com/aure/totk/GameFeedback.java': '''package com.aure.totk;
 final class GameFeedback {
@@ -261,6 +302,8 @@ class CompanionGate(unittest.TestCase):
         env.pop('TOTK_COMPANION', None)
         env.pop('TOTK_COMPANION_LOG', None)
         env.pop('TOTK_COMPANION_COVER', None)
+        env.pop('TOTK_FOCUS_LOG', None)
+        env.pop('TOTK_COMPANION_WAKE_FOCUS', None)
         return env
 
     def test_runtime_switch_and_lifecycle(self):
@@ -292,6 +335,26 @@ class CompanionGate(unittest.TestCase):
             'com.aure.totk.CompanionGateProbe', '1',
         ], env=env)
         self.assertIn('[TotkCompanion] cover requested=0 effective=false reason=host_probe\n', result.stderr)
+
+    def test_focus_log_exact_one_without_companion(self):
+        for setting in ('', '0', '1', '01', 'true', ' 1'):
+            with self.subTest(setting=setting):
+                env = self.environment()
+                env['TOTK_FOCUS_LOG'] = setting
+                self.command([
+                    self.java, '-Djava.library.path=' + str(self.directory), '-cp', str(self.classes),
+                    'com.aure.totk.CompanionGateProbe', '0',
+                ], env=env)
+
+    def test_wake_focus_exact_zero_control(self):
+        for setting in ('', '0', '1', '01', 'false', ' 0'):
+            with self.subTest(setting=setting):
+                env = self.environment()
+                env['TOTK_COMPANION_WAKE_FOCUS'] = setting
+                self.command([
+                    self.java, '-Djava.library.path=' + str(self.directory), '-cp', str(self.classes),
+                    'com.aure.totk.CompanionGateProbe', '1',
+                ], env=env)
 
     def test_native_gate(self):
         # This driver is also suitable for TSan: no uninstrumented JVM GC/JIT

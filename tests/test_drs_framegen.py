@@ -34,6 +34,7 @@ class DrsFramegen(unittest.TestCase):
                 args += ['-Wno-unused-function', '-Wno-misleading-indentation', '-Wno-format', '-DCODE_GUARD_STANDIN=1',
                          '-I' + str(ROOT / 'games/totk/runtime')]
                 sources.append(str(ROOT / 'games/totk/android/gfx/host_test_support.c'))
+                sources.append(str(ROOT / 'games/totk/runtime/game_data.c'))
             build = subprocess.run(args + sources + ['-lm', '-o', str(executable)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             run = subprocess.run([str(executable)], capture_output=True, text=True)

@@ -33,6 +33,10 @@ public final class CompanionGateProbe {
         check(CompanionNative.coverSetting().equals(coverSetting), "cover diagnostics must retain the raw request");
         boolean coverEnabled = enabled && !"0".equals(coverSetting);
         check(CompanionNative.isCoverEnabled() == coverEnabled, "cover must default on with exact-zero opt-out");
+        check(CompanionNative.isFocusLogEnabled() == "1".equals(System.getenv("TOTK_FOCUS_LOG")),
+                "focus log must be exact-one, independent of companion/cover enablement");
+        check(CompanionNative.isWakeFocusEnabled() == !"0".equals(System.getenv("TOTK_COMPANION_WAKE_FOCUS")),
+                "wake focus policy must default on with exact-zero opt-out after native initialization");
         check(CompanionNative.logCover("cover requested=" + coverSetting + " effective=" + coverEnabled + " reason=host_probe"),
                 "cover diagnostics must bind native stderr even when the companion is disabled");
         // A live recents tile can lose/regain focus without onPause/onResume.

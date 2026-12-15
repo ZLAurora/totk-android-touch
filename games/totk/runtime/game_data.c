@@ -3,6 +3,8 @@
 #include "game_data.h"
 #include "runtime.h"
 #include "game_version.h"
+#include "host_os.h"
+#include "mod_runtime.h"
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -57,4 +59,23 @@ const char *runtime_game_sha256(const char *file, const char *key) {
     const char *text = runtime_game_text(file, key);
     need(strlen(text) == 64 && strspn(text, "0123456789abcdef") == 64, "game data SHA-256");
     return text;
+}
+
+/* The frontend has installed settings before the first live use. This is only
+ * called during startup, before guest threads exist; no frame-path locks. */
+static int mods_user_active;
+int runtime_mods_user_active(void) {return mods_user_active;}
+ModPlan *runtime_mods_plan(void) {
+    static ModPlan plan;static int decided;
+    if(!decided){
+        decided=1;plan.rootfd=-1;
+        const char *vanilla=getenv("TOTK_MODS_VANILLA_ONCE");
+        if(vanilla&&!strcmp(vanilla,"1")){plan.vanilla=1;return &plan;}
+        ModError error={0};
+        if(mods_plan_read(getenv("TOTK_MODS_PLAN"),1,host_sha256_fd_hex,&plan,&error))runtime_mods_fail(&error);
+        if(plan.managed)fprintf(stderr,"[mods] code=plan_ready revision=%s roots=%zu patches=%zu\n",plan.revision,plan.nroot,plan.npatch);
+        const char *dev=plan.managed?NULL:getenv("TOTK_PCHTXT");
+        mods_user_active=plan.count||(dev&&*dev&&strcmp(dev,"0"));
+    }
+    return &plan;
 }

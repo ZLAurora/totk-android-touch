@@ -40,11 +40,11 @@ DENIED_SUFFIXES = ('.bntx', '.bfttf', '.bfotf', '.zs', '.sarc', '.pack', '.msbt'
                    '.astc', '.webp')
 DENIED_NAMES = {'runtime-tables.bin', 'romfs.bin', 'runtime-index.bin', 'romfs-config.txt', 'shared-fonts.txt', 'aoc-config.txt',
                 'install.json', 'seed-id.txt', 'seed-manifest.json', 'shader-keys.json', 'control.nacp', 'main', 'sdk', 'subsdk0',
-                'rtld', 'runtime_tables.h', 'romfs_config.h', 'shared_fonts_config.h'}
+                'rtld', 'runtime_tables.h', 'romfs_config.h', 'shared_fonts_config.h', 'mod-safety-v1.bin'}
 DENIED_PARTS = ('companion', 'romfs', 'exefs', 'rewritten', 'game-data', 'shaders', 'extracted')
 # File starts of game formats (Nintendo containers, compressed game files) that must not appear in any asset.
 DENIED_MAGIC = (b'BNTX', b'SARC', b'Yaz0', b'\x28\xb5\x2f\xfd', b'FFNT', b'MsgStdBn', b'FRES', b'BY\x00', b'YB\x00', b'PFS0',
-                b'HEAD', b'NSO0', b'TOTKTAB1', b'TOTKRFS1', b'TOTKVKP1')
+                b'HEAD', b'NSO0', b'TOTKTAB1', b'TOTKRFS1', b'TOTKVKP1', b'TOTKMSF1')
 FONT_MAGIC = (b'\x00\x01\x00\x00', b'OTTO', b'true')   # a plain TrueType/OpenType font, not a BFTTF (obfuscated header)
 ELF_MAGIC = b'\x7fELF'
 # A host path in a shipped binary (build folders, a user's home): __FILE__ strings and DWARF must not carry one

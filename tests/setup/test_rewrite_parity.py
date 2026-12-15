@@ -65,6 +65,8 @@ class RewriteParity(unittest.TestCase):
             self.assertEqual(digest, PINS['android_rewritten_sha256'][f'{m}.patched.bin'], m)
             self.assertEqual(digest, sha256(ORACLE / f'{m}.patched.bin'), m)
             self.assertIn(f'{m}.patched.bin {digest}', self.code.stdout)
+        # Regular setup and main-only backfill share the exact pinned emitter.
+        self.assertEqual(sha256(self.rew / 'mod-safety-v1.bin'), PINS['android_mod_safety_sha256'])
 
     def test_tsvs_match_python(self):
         self.assertEqual(self.code.returncode, 0, self.code.stderr)

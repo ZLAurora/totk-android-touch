@@ -96,6 +96,7 @@ def main():
     subprocess.run([
         'xcrun', 'clang', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
         '-Iruntime', 'scripts/v143_timing_fixture.c', 'runtime/game_patches_v143.c',
+        'runtime/game_data.c', 'android/gfx/host_test_support.c', '-lm',
         '-o', 'build/v143-output-fixture',
     ], check=True)
     target = out / 'main-output-fixture.bin'

@@ -53,7 +53,8 @@ class FramegenAdaptiveDesired(unittest.TestCase):
             'pres_transaction_set_desired_locked', 'pres_adaptive_job'))
         transaction = production_function(source, 'pres_transaction')
         probe = directory / 'probe.c'
-        probe.write_text(PRELUDE + admission + TRANSACTION_SUPPORT + transaction + MAIN)
+        slack = ''.join(production_function(source, name) for name in ('pres_slack_prepare', 'pres_slack_record'))
+        probe.write_text(PRELUDE + admission + slack + TRANSACTION_SUPPORT + transaction + MAIN)
         cls.probe = directory / 'probe'
         flags = [flag for name in ('CPPFLAGS', 'CFLAGS', 'LDFLAGS')
                  for flag in shlex.split(os.environ.get(name, ''))]
@@ -147,7 +148,7 @@ typedef struct {
     uint64_t record_done_ns, enqueue_ns, dequeue_ns, own_ready_ns, pair_ready_ns;
     unsigned adaptive_slots, adaptive_eligible, adaptive_real_conflicts, interval;
     unsigned timeline_role, queue_depth;
-    int generated, interpolated;
+    int generated, interpolated, timeline_display;
     _Atomic uint64_t diag_apply_ns;
     fgs_slot adaptive_slot;
     runtime_present_timeline_entry display_timeline;
@@ -191,6 +192,13 @@ static uint64_t g_pres_retire_sequence;
 static fg_adaptive_present_state g_adaptive_publication;
 static _Atomic uint64_t g_timeline_applied[2], g_timeline_deadline_late[2], g_timeline_ready_known[2];
 static _Atomic int64_t g_timeline_ready_slack[2], g_timeline_apply_slack[2];
+static int g_pres_slack_on; /* disabled for the framegen transaction cases */
+static runtime_present_slack_counts g_pres_slack_counts;
+static _Atomic uint64_t g_pres_slack_intervals[4], g_pres_slack_display_generation;
+static runtime_present_slack_snapshot fixture_slack_snapshot;
+int runtime_android_present_slack_snapshot(runtime_present_timelines *out,unsigned *reason) {
+    return runtime_present_slack_read(&fixture_slack_snapshot,out,reason);
+}
 static uint64_t fixture_now=UINT64_C(1000000000);
 static runtime_present_timelines fixture_clock;
 static int fixture_active=1, fixture_clock_present=1, routed_cancellations;

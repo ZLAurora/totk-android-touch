@@ -70,6 +70,12 @@ class AuditTests(unittest.TestCase):
     def test_game_file_magic_fails_even_under_an_allowed_name(self):
         self.assertTrue(any('starts like a game file' in p for p in self.audit({**GOOD, 'assets/pso_keys.bin': b'SARC' + bytes(8)})))
 
+    def test_mod_safety_metadata_never_ships(self):
+        self.assertTrue(any('mod-safety-v1.bin' in p for p in
+                            self.audit({**GOOD, 'assets/mod-safety-v1.bin': b'sidecar'})))
+        self.assertTrue(any('starts like a game file' in p for p in
+                            self.audit({**GOOD, 'assets/pso_keys.bin': b'TOTKMSF1' + bytes(32)})))
+
     def test_fonts_stored_shader_list_compressed_and_committed(self):
         with zipfile.ZipFile(self.dir / 'f.apk', 'w') as z:
             for name, data in GOOD.items():
@@ -118,7 +124,10 @@ class ReleaseInputTests(unittest.TestCase):
 
     def test_release_version(self):
         # versionName is the app's semver (the game version is shown separately); versionCode grows with it.
-        release.semver_code(release.APP_VERSION)   # the release version itself must be a valid MAJOR.MINOR.PATCH
+        self.assertEqual(release.APP_VERSION, '1.3.0')
+        self.assertEqual(release.semver_code(release.APP_VERSION), 10300)
+        changelog = (ROOT / 'CHANGELOG.md').read_text()
+        self.assertIn('## 1.3.0 (versionCode 10300), game 1.4.3\n\nReleased 2026-12-05 as a pre-release.', changelog)
         self.assertEqual(release.semver_code('1.0.0'), 10000)
         self.assertEqual([release.semver_code(v) for v in ('1.0.1', '1.1.0', '1.99.99', '2.0.0', '2.0.0-rc1')],
                          [10001, 10100, 19999, 20000, 20000])

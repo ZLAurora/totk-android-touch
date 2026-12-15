@@ -18,7 +18,8 @@ def build(source, output, standin=False):
     subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror',
                     '-Wno-unused-function', '-Wno-misleading-indentation', '-Wno-format',
                     *(['-DCODE_GUARD_STANDIN=1'] if standin else []), '-I' + str(GAME / 'runtime'),
-                    str(source), str(GAME / 'android/gfx/host_test_support.c'), '-lm', '-o', str(output)], check=True)
+                    str(source), str(GAME / 'runtime/game_data.c'),
+                    str(GAME / 'android/gfx/host_test_support.c'), '-lm', '-pthread', '-o', str(output)], check=True)
     return output
 
 

@@ -223,6 +223,11 @@ final class Inputs {
     /** Build the request JSON (contract: gameDir/privateDir/noBackupDir/nativeLibDir, inputs, fonts, stages).
      * forRun adds what only run() needs (shared font, shader list); inspect() gets the inputs alone. */
     Opened open(Context context, boolean forRun, String[] stages) throws JSONException {
+        return open(context, forRun, stages, false);
+    }
+    /** Reuse setup's persisted picks, but do not open or prepare unrelated RomFS/font/shader inputs. */
+    Opened openSafety(Context context) throws JSONException { return open(context, false, null, true); }
+    private Opened open(Context context, boolean forRun, String[] stages, boolean safety) throws JSONException {
         Opened opened = new Opened();
         JSONObject request = opened.request;
         File game = InstallState.gameDir(context);
@@ -234,7 +239,9 @@ final class Inputs {
         JSONObject inputs = new JSONObject();
         ContentResolver resolver = context.getContentResolver();
         for (String role : roles()) {
+            if (safety && role.equals("romfs")) continue;
             JSONArray list = new JSONArray();
+            if (safety && get(role).isEmpty()) { opened.lostRoles.add(role); opened.unreadable.add(role); }
             for (Item item : get(role)) {
                 // With All files access a pick that has a real path goes by path (no provider in between, and native
                 // code may read it in parallel); otherwise, or if the path is not readable, the picker's descriptor.

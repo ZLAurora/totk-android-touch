@@ -1,176 +1,242 @@
-# Player mods (RomFS)
+# Mods on Android
 
-[English](#english) | [中文](#chinese)
+The **Mods** manager supports **Tears of the Kingdom 1.4.3** only. Open **Mods** from Home or
+**Game data**, with the game closed. Changes apply at the **next start**, not to a running game.
+Back up your saves in **Saves** before trying a mod.
 
-<a id="english"></a>
-## English
+## What works
 
-The Mac app loads **RomFS mods only**. `exefs/` files are not loaded (the runtime uses the rewritten
-`main`, `sdk` and `subsdk0`, and IPS or pchtxt files are not picked up automatically), and the app does
-not scan folders for mods. Whether a mod is used is decided by one file: `manifest.tsv`.
+- Complete game files under `romfs/` or `romfslite/`: additions and whole-file replacements.
+- Selected `.ips`, `.ips32` and `.pchtxt` code-patch files under `exefs/`, targeting the verified
+  1.4.3 **main** build and passing the port's safety checks.
+- Common/base files plus selectable full-file options, including source-folder `info.json`
+  declarations and folder variants. Not every package provides options.
+- Multiple installed mods, individual enable switches, replacement, deletion and priority ordering.
 
-The launcher points `TOTK_ROMFS_MODS` at
+**Format support is not a promise that a particular mod works.** A mod made for another game version
+or an emulator can be incompatible with this native port. Integrity checks cannot prove that a mod
+is trustworthy or that its game logic is correct. Code patches run with the app's privileges:
+only import mods you trust.
 
-```text
-~/Library/Application Support/MacNativeGames/TOTK/mods/<version>
-```
+Not supported: cheat codes, extra executable modules, replacing `main`/`sdk`/`subsdk*` or
+`main.npdm`, bundled installers/plugins, deletion mods, or automatic merging of game resources.
+The app does not download mods.
 
-where `<version>` is the game version the app was built from: `v0` (1.0.0), `v112` (1.1.2), `v121`
-(1.2.1) or `v143` (1.4.3).
+**Native `.tkcl` changelog packages are not supported.** Export plain, complete game files instead,
+or obtain a full-file folder/ZIP release. Renaming `.tkcl` to `.zip`, or extracting only its internal
+payload, does not turn changelogs into usable game files. Options that require dependencies or
+changelog/resource merging are refused rather than shown as working.
 
-### What `manifest.tsv` is
+## Folder and ZIP layouts
 
-Only the files listed in `manifest.tsv` are served. Each line has four tab-separated fields:
-
-```text
-<RomFS path>	<size>	<SHA-256 of the mod file>	<SHA-256 of the original, or ->
-```
-
-At startup the loader checks each listed file's size and SHA-256, and checks the original's SHA-256
-against the game image. `-` in the last field adds a file the game's RomFS does not have (used by mods
-that add assets). Paths are case-sensitive and keep the RomFS spelling.
-
-A folder without `manifest.tsv` means "no mod". Files copied into the folder but not listed are not
-used. In detail:
-
-- A **new path** that is not listed is treated as absent: the game cannot see the file.
-- A **replacement whose size or hash changed** without regenerating the manifest stops the start with
-  `RomFS overlay file missing or wrong size` or `RomFS overlay integrity mismatch`.
-- A path that exists in the game but is not listed is read from the game, so the copied file has no
-  effect.
-
-### Install a mod
-
-1. Quit the game completely.
-2. Copy the mod's RomFS paths **directly** into the version folder. If the mod ships a `romfs/` folder,
-   copy its contents, not the folder itself:
-
-   ```bash
-   MODDIR="$HOME/Library/Application Support/MacNativeGames/TOTK/mods/v121"
-   rsync -a --exclude='.DS_Store' --exclude='manifest.tsv' "/path/to/mod/romfs/" "$MODDIR/"
-   ```
-
-3. Generate the manifest with the app you built. Run this from the repository root:
-
-   ```bash
-   python3 games/totk/scripts/make_mod_manifest.py "$MODDIR" \
-     --app "/path/to/Tears of the Kingdom.app" --version v121
-   ```
-
-   The script reads `Contents/Resources/totk/extracted/<version>/romfs` from the app, hashes each file
-   and its original, leaves out files that are identical to the original, and writes `manifest.tsv`.
-   It prints a line such as `...: 12 files (10 replaced, 2 added)`.
-
-4. Start the game and check the log:
-
-   ```bash
-   grep "mods/v121 checked" "$HOME/Library/Logs/MacNativeGames/totk.log" | tail -1
-   ```
-
-   It should say `.../mods/v121 checked, N files`; additions also print `M files added to the RomFS`.
-
-### Switching versions
-
-The game reads the installed folder as it is; it does not follow the folder you downloaded or unpacked.
-If the new version removes files, set the old version folder aside (or delete it after a backup) before
-copying, or the removed files stay active. Generate the manifest again after every change.
-
-### Notes
-
-- Do not edit `manifest.tsv` by hand; regenerate it.
-- Do not change files while the game runs. The loader records each file's identity at start and stops
-  if a file changes mid-session.
-- There is one overlay directory for player mods: to use several mods, merge their files into one
-  version folder and generate one manifest. Do not nest mod folders. If two mods change the same path,
-  choose one file.
-- The build replaces a few RomFS files itself: `UI/LayoutArchive/Common.Product.<n>.Nin_NX_NVN.blarc.zs` (quick-menu
-  timing; `<n>` is 100, 110 or 140 depending on the version), `Event/EventFlow/DmF_SY_GameOver.bfevfl.zs`, and with the
-  2K output `System/HeapSize/Product.Nin_NX_NVN.HeapDef.byml.zs`. A mod that replaces one of them stops the start with
-  "two overlays replace the same file"; leave that file out of the mod for now (UI translation mods hit this, #73).
-- `exefs/` is not loaded; only RomFS content works. (`TOTK_PCHTXT` is a developer experiment for pchtxt
-  patches, not a general mod loader.)
-- This guide covers the Mac app; installing mods into the iPhone/iPad app container is not covered.
-
-<a id="chinese"></a>
-## 中文
-
-Mac App 只加载 **RomFS mod**。`exefs/` 里的文件不会被加载（运行时用的是改写后的 `main`、`sdk` 和
-`subsdk0`，IPS 和 pchtxt 不会自动生效），App 也不会扫描文件夹找 mod。是否使用某个 mod，完全由
-`manifest.tsv` 决定。
-
-启动器把 `TOTK_ROMFS_MODS` 指向
+The simplest package looks like this; either content directory may be absent:
 
 ```text
-~/Library/Application Support/MacNativeGames/TOTK/mods/<version>
+My mod/
+  romfs/
+    Pack/...
+  exefs/
+    <complete-main-build-id>.ips
+    my-patch.pchtxt
 ```
 
-`<version>` 是构建这个 App 时使用的游戏版本：`v0`（1.0.0）、`v112`（1.1.2）、`v121`（1.2.1）、
-`v143`（1.4.3）。
-
-### manifest.tsv 是什么
-
-只有列在 `manifest.tsv` 里的文件才会被提供给游戏。每一行是四个用制表符分开的字段：
+Choose `My mod` or its `romfs` folder with **Folder**, or import a ZIP containing the same layout.
+Ordinary wrapper folders are accepted. Recognized export wrappers include:
 
 ```text
-<RomFS 路径>	<大小>	<mod 文件的 SHA-256>	<原版文件的 SHA-256，或 ->
+contents/0100F2C0115B6000/{romfs,exefs}/...
+atmosphere/contents/0100F2C0115B6000/{romfs,exefs}/...
+load/0100F2C0115B6000/<mod>/{romfs,exefs}/...
+mods/contents/0100F2C0115B6000/<mod>/{romfs,exefs}/...
+atmosphere/exefs_patches/<patch-set>/<complete-main-build-id>.ips
 ```
 
-启动时加载器会逐个核对 mod 文件的大小和 SHA-256，并核对原版文件的 SHA-256。最后一个字段是 `-`
-表示这是游戏 RomFS 里没有的新文件（用于新增资源）。路径区分大小写，必须和 RomFS 里的写法一致。
+`romfslite` uses the same full-file paths and replacement behavior as `romfs` (the lightweight
+layout introduced in Atmosphère 1.9.5); it is not a changelog or binary-delta format.
+Files in `romfs` and `romfslite` that map to the same destination are refused; neither silently wins.
+`romfs_ext` is detected but **refused**: it describes game-file IPS edits and `.stub` deletions,
+not extra full files. Export complete files into `romfs` or `romfslite` instead. The importer
+does not silently treat those edit/deletion instructions as game files.
 
-没有 `manifest.tsv` 就等于没有 mod。只把文件复制进目录但不写进清单，游戏不会使用：
+The title ID must be `0100F2C0115B6000`. Game-file paths remain case-sensitive. For source options:
 
-- 清单里没有的**新路径**会被当成不存在，游戏完全看不到这个文件。
-- 覆盖已有文件但大小或哈希变了、又没有重新生成清单，启动会直接报
-  `RomFS overlay file missing or wrong size` 或 `RomFS overlay integrity mismatch`。
-- 原版有这个路径、但清单里没列，游戏会读取原版文件，复制进去的文件看起来“没有效果”。
+```text
+My mod/
+  romfs/...                              # common files
+  options/<group>/info.json              # optional group declaration
+  options/<group>/<choice>/info.json     # optional choice declaration
+  options/<group>/<choice>/romfs/...
+  options/<group>/<choice>/exefs/...
+```
 
-### 安装步骤
+Sibling folders containing `romfs`/`exefs` can instead be variants of one mod. If their meaning is
+ambiguous, the preview asks for **Import as separate mods** or **These are variants of one mod**.
+Named mods inside title/load wrappers remain separate candidates. Check the preview; the app never
+combines arbitrary folders into one effective mod without review.
 
-1. 先完全退出游戏。
-2. 把 mod 的 RomFS 路径**直接**放进版本目录。如果 mod 带一层 `romfs/` 文件夹，复制的是它里面的
-   内容，不是 `romfs` 这一层：
+## Import and manage
 
-   ```bash
-   MODDIR="$HOME/Library/Application Support/MacNativeGames/TOTK/mods/v121"
-   rsync -a --exclude='.DS_Store' --exclude='manifest.tsv' "/path/to/mod/romfs/" "$MODDIR/"
-   ```
+1. Close the game. Open **Mods → Add mod → Folder** or **ZIP file** and choose the source using
+   Android's file picker. Other archive formats and encrypted ZIPs are not supported.
+2. Review the detected candidates, names, layout, unsupported content and storage use.
+   **Review files and options** checks the staged content and original game-file hashes.
+   This can take time for large packages; keep enough free storage for staging and replacement.
+3. Select any required options and compatible patch files, then review the warnings.
+   A single matching patch is selected by default; multiple matching patches need explicit choices.
+   Files for other builds remain inactive alternatives, not selectable performance presets.
+4. Choose **Install**. If replacing an installed mod, explicitly select **Replace** in preview;
+   importing again otherwise creates a separate entry. Cancel before commit keeps the old catalog.
+5. Use the mod's separate enable switch, or open its details for **Options**, **Files**, **Patches**,
+   **Conflicts** and **Delete mod**. Start the game after making your choices.
 
-3. 用你构建好的 App 生成清单。在仓库根目录执行：
+Unsupported required components block normal installation. **Import game files only** is an explicit
+partial-import choice: it omits **all code patches and unsupported components**, and the original mod
+may not function. It is not a way to make an executable-module mod compatible.
 
-   ```bash
-   python3 games/totk/scripts/make_mod_manifest.py "$MODDIR" \
-     --app "/path/to/Tears of the Kingdom.app" --version v121
-   ```
+Imports are installed copies: later edits to the downloaded source do not update them. Use Replace
+to update an installed mod; do not edit its managed files, manifests or `active.txt` by hand.
+Mods live under the selected game folder's `mods/v143/` and move with game data. Deleting imported
+game data also removes its mods; deleting one mod does not delete saves.
+An interrupted cleanup may leave a non-active **cleanup pending** row; close the game and retry it.
+Older manually installed content appears as **Existing manually installed mods** for review/migration;
+unrelated legacy attachments are retained separately and never activated.
 
-   脚本会读取 App 里的 `Contents/Resources/totk/extracted/<version>/romfs`，计算每个文件和原版
-   文件的哈希，跳过与原始完全相同的文件，然后写入 `manifest.tsv`。成功时会打印类似
-   `...: 12 files (10 replaced, 2 added)` 的一行。
+### Hand-placed folders
 
-4. 启动游戏，确认日志：
+The Mods screen shows **Add mods here** and **Copy path**. Its app-owned shared inbox is normally:
 
-   ```bash
-   grep "mods/v121 checked" "$HOME/Library/Logs/MacNativeGames/totk.log" | tail -1
-   ```
+```text
+/sdcard/Android/data/com.aure.totk/files/mods-inbox/
+```
 
-   应出现 `.../mods/v121 checked, N files`；有新增文件时还会打印 `M files added to the RomFS`。
+Use the displayed path if Android reports a different spelling. Copy each mod as its own folder,
+for example `mods-inbox/My mod/romfslite/Pack/...`. No root or All-files permission is needed by the
+app. You can copy there over USB from a computer; Android 11+ may hide `Android/data` from on-device
+file managers. In that case use **Add mod → Folder** with Android's file picker instead.
+The inbox is independent of private game storage and is removed when the app is uninstalled.
+If game data is already on accessible shared storage or an SD card, you can also put individual mod
+folders directly under that game's `mods/v143/`. Do not use a managed ID or a dot-prefixed marker name.
 
-### 换版本时
+Opening Mods performs a bounded, directory-only scan; **Scan for new folders** repeats it.
+It shows the first 256 folders in path order, with a warning when more folders are not shown.
+Review those folders, then scan again. The list shows reasons for unrecognized/refused folders.
+Select a found folder and confirm **Review files and options** to enter the same import preview as Folder import, including
+wrapper detection, validation, manifests and option choices. Scanning alone never installs anything.
+Code patches start unselected for hand-placed folders; select trusted compatible files explicitly.
+Choose **Install** only after reviewing the preview.
 
-游戏读取的是安装目录本身，不会跟着你下载或解压的那个文件夹走。如果新版本删掉了旧版本的某些
-文件，先把旧的版本目录整个移走（或备份后删除）再复制，否则被删掉的文件会继续生效。每次改动后
-都要重新生成清单。
+Adoption always copies into staging. The app never writes into or deletes from a hand-placed source
+folder, including its notes and patches omitted by **Import game files only**. Cancel, validation
+failure and interrupted installation leave the originals intact. After importing, the screen says
+**Imported. The original folder is still in &lt;path&gt;; you can delete it with a file manager.**
+Use the adjacent **Copy path** to locate it. Keep enough free space for both copies until you remove
+the original yourself.
 
-### 注意
+The app privately remembers imported source paths, directory device/inode identities, and a
+size/modification-time summary of their top-level entries. It retains at most **512 records** in a
+file of at most **1 MiB**, pruning vanished sources first and then the oldest records. A source whose
+record was pruned is offered again as new; if an installed mod still names that path, the found-folder
+row says **Imported before**. Retained unchanged sources are not offered again, even after restarting,
+legacy migration, or deleting/replacing the installed mod. A changed identity or top-level summary
+offers the folder as new with a note; it does not update the installed copy automatically.
+Scanning does not hash payloads or inspect nested file changes: use **Add mod → Folder** and **Replace**
+for edits confined to deeper files. No marker is written into the source.
+Failed imports stay in place with their reason; fix the package and scan again. An existing legacy
+`manifest.tsv` belongs to the separate one-time migration; its files are never adopted twice.
 
-- 不要手改 `manifest.tsv`，每次重新生成。
-- 游戏运行中不要改 mod 文件；加载器会在启动时记录每个文件的身份，运行中变化会停止游戏。
-- 玩家 mod 只有一个覆盖目录：多个 mod 就合并到同一个版本目录，最后生成一份清单；不要把 mod
-  文件夹嵌套进去。两个 mod 改同一个路径时，只能选一个文件。
-- 构建本身也会替换几个 RomFS 文件：`UI/LayoutArchive/Common.Product.<n>.Nin_NX_NVN.blarc.zs`（快捷菜单时机，`<n>`
-  按版本是 100、110 或 140）、`Event/EventFlow/DmF_SY_GameOver.bfevfl.zs`，开 2K 输出时还有
-  `System/HeapSize/Product.Nin_NX_NVN.HeapDef.byml.zs`。模组如果也替换其中一个，启动时会报“two overlays replace the
-  same file”并停止，目前只能把那个文件从模组里去掉（界面翻译模组会碰到，见 #73）。
-- `exefs/` 不会被加载，只有 RomFS 内容生效。（`TOTK_PCHTXT` 是开发者的 pchtxt 实验入口，不是
-  通用的 mod 加载器。）
-- 本文面向 Mac App；iPhone/iPad 的 App 容器内安装未在此说明。
+## Options, order and conflicts
+
+**Options** explains whether a group needs one choice, allows none, or allows several.
+Use **Save** to keep a draft, **Cancel** to discard it, or **Restore mod defaults** to reset only that
+mod's choices. Common/base content stays included; selected option roots take priority over base
+content, with higher declared priorities first. Dependency-based options are not supported.
+**Patches** lists file-level selections; sections inside a pchtxt file are not separate UI options.
+
+In **Change order**, the **first mod has highest priority**. Select a mod, use **Move up / Move down**,
+then **Save**. An option of a lower mod never outranks a higher mod.
+
+- **Same game-file path:** the first selected root wins the **entire file**. Conflicts show each
+  owner's mod name and option/choice (or Common files); select an owner to open its mod's details.
+  Internal IDs remain in **Copy diagnostics**, not the owner labels. The app does not combine
+  changes inside that asset; a lower mod can lose part of its intended behavior. Use one externally
+  merged full-file export when resource merging is needed.
+- **Code writes overlap:** launch is blocked, even for identical bytes or two patches in the same mod.
+  Reordering cannot fix this; deselect one conflicting patch/mod.
+- **Active built-in game files or file/directory collisions:** launch is blocked with the path,
+  owner and conflicting setting. Inactive built-ins do not block game-file mods; their conflict
+  notes explain which setting or built-in overlay would block a later launch.
+
+Draft choices/order can show conflicts before saving. Save or explicitly discard a draft before Play.
+Every new start checks the selected content and effective launch settings again; failed validation
+does not start an older selection. Start/Play with a game already alive returns to that session
+without preparing or changing its mod plan.
+The native conflict view is bounded, so a short list is not proof that all other files are compatible.
+
+## Code patches and built-in features
+
+Code patches must identify the complete verified main build: IPS uses its build-ID filename;
+pchtxt uses `@nsobid`. A version-like or friendly filename is not sufficient for IPS.
+The loader checks addresses, instruction forms, rewritten code, relocated data and built-in ownership
+before applying the selected set. Unsupported directives, unsafe instructions and writes into reserved
+ranges are refused, not silently skipped. Verified game images on disk are not modified.
+
+Many public performance/visual patches replace behavior the port already owns. Use the built-in
+controls instead:
+
+| Mod feature | Built-in control |
+|---|---|
+| 60 fps | **Graphics → Performance → Frame rate → 60**; performance depends on the device. |
+| Resolution | **Graphics → Performance → Render resolution**; **Screen → Console mode** also selects the game's handheld/docked behavior. |
+| Shadows | **Graphics → Picture → Shadows**. |
+| FXAA | **Graphics → Picture → Anti-aliasing → Game (FXAA)**, **SMAA** or **Off**. |
+| Camera/aspect patches | The port reserves its own camera/aspect implementation. There is no separate aspect-ratio selector in Settings; **Native HUD** and **Upscaler** are not replacements for an aspect-ratio mod. |
+
+Built-in **code ranges** remain reserved **even when their setting is off**. Turning off a setting
+does not make an overlapping code patch safe.
+
+RomFS game-file ownership instead follows the launch being planned. HeapDef is protected when a
+larger output or render resolution needs expanded heaps; Bootup is protected when dynamic
+resolution (`TOTK_DRS_MIN`) is enabled. The UI layout and game-over flow are protected only if
+the selected built-in overlays actually contain those files. Standard Android installs do not
+activate the optional UI/game-over overlays. A UI overlay can include the capture fix as well as
+ultrawide layouts, so its actual contents, not just the aspect setting, determine ownership.
+The menu settings, developer `totk.env` overrides and Android defaults are considered together.
+Enabling a conflicting setting later blocks Play and names the mod; disabling a user mod does
+not disable the built-in. **Copy diagnostics** retains the raw details for troubleshooting.
+
+### One-time preparation on existing installs
+
+An older install may need **Prepare code-patch safety** before its first selected code patch.
+The app tries the saved original setup picks. If they are missing or access was revoked, use
+**Original setup files for code-patch safety** to select the same Base, Update and Keys inputs
+(or the decrypted ExeFS folder) again, then retry preparation.
+
+This cancellable step regenerates verified main safety metadata only. It does not replace installed
+game images, rewrite tables, saves or mods, and it does not run the other setup stages.
+New code setup prepares this metadata automatically. **RomFS-only mods and vanilla starts never
+require it.** Preparation does not bypass a patch refusal.
+
+## Recovery and saves
+
+**Start without mods once** starts without every user mod for that launch, including developer
+user-mod overrides. Built-in port features remain enabled. Your enable switches, options and order
+are unchanged; the next ordinary start uses them again.
+
+If an interrupted mod change cannot be finished, Play keeps its recovery record and starts
+**without mods once**, with a notice. Open **Mods** for the failed step and **Retry** after fixing the
+storage/folder problem. **Discard unfinished change** requires confirmation: it preserves the
+unfinished record and staged/backup files in the game folder's `mods/discarded-<uuid>/`, and keeps
+affected mods out of the plan. Discard is resumable: reopening Mods finishes preserving these files
+before any orphan cleanup.
+Use **Details → Revalidate installed files** to check their metadata, game files and patches before
+they can run again. A failed check leaves the mod quarantined; replace or delete damaged content.
+
+An interrupted-start warning means the previous modded launch did not reach its first successfully
+presented frame; it does **not** prove a mod caused the interruption. Try the one-time vanilla start,
+then review **Conflicts / Copy diagnostics**, disable suspect mods and test them one at a time.
+
+**Saves are shared with unmodded play, not isolated per mod.** Mods can change them permanently.
+Disabling/deleting a mod or using the one-time vanilla start does not undo saved changes or restore
+a backup. Export a backup in **Saves** first; a save made with added content may need that mod later.
+Companion art remains vanilla, so modded maps/UI may disagree with it; use **Second screen** to turn
+the companion off if needed.

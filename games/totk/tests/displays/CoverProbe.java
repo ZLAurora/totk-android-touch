@@ -142,6 +142,18 @@ public final class CoverProbe {
                 host.calls.addAll(secondHost.calls);
                 break;
             }
+            case "same-panel-owner-loses-top": {
+                cover.refresh(DisplayClass.BUILT_IN, 4, true);
+                long first = token(host, 0);
+                // A resumed owner loses global top/window readiness while replacement windows are rebuilt.
+                cover.refresh(DisplayClass.BUILT_IN, 4, false);
+                cover.refresh(DisplayClass.BUILT_IN, 4, false);
+                cover.ownerResumed(true);
+                if (token(host, 0) != first || host.calls.size() != 1)
+                    throw new AssertionError("same-panel refresh canceled or restarted live cover");
+                cover.close();
+                break;
+            }
             default: throw new IllegalArgumentException("unknown scenario: " + scenario);
         }
         System.out.println(String.join(" ", host.calls));

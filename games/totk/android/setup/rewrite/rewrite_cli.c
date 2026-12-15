@@ -16,6 +16,11 @@ static void progress(void *ud, const char *detail, uint64_t done, uint64_t total
 
 int main(int argc, char **argv) {
     char err[512] = "";
+    if (argc == 5 && !strcmp(argv[1], "safety")) {
+        int rc = rw_prepare_main_safety(argv[2], argv[3], argv[4], NULL, NULL, err, sizeof err);
+        if (rc) fprintf(stderr, "rewrite_cli: %s\n", err);
+        return rc ? 1 : 0;
+    }
     if (argc == 5 && !strcmp(argv[1], "rewrite")) {
         RwModule m; char sha[65];
         if (rw_rewrite_nso(argv[2], argv[4], &m, NULL, NULL, NULL, err, sizeof err) || rw_write_module(&m, argv[3], 1, 1, sha, err, sizeof err)) {

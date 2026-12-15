@@ -39,6 +39,11 @@
 #include "../../../../runtime/android_perf.h"
 #include "../../../../runtime/android_pause.h"
 #include "../../../../runtime/live_ctl.h"   /* TOTK_NVN_CALL_NOCOPY */
+#if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+#include "../../../../android/gfx/uncapped_display_lock.h"
+#include "../../../../android/gfx/vk_present_slots.h"
+static int g_uncapped_display_lock, g_uncapped_display_slots, g_uncapped_display_margin;
+#endif
 #include <mach/mach_time.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -3329,6 +3334,9 @@ static void sleep_until_ns(uint64_t dl) {   // 单调时钟上的绝对时刻 | 
 // DM_PRESENT_HZ=0 (uncapped frame rate) serves only as an explicit performance profiling switch: some of the game's UI logic counts frames (with the same save, uncapped gives
 // 4181 SaveIndicatorPanel entries and capped at 60 fps gives 0, which matches the ground truth), so uncapped is a semantically wrong way to run and must not be used as a criterion / cross-check / default. Unit tests set it directly with nvn_present_config
 static int g_hz = -1, g_display_mode;
+#if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+static int g_use_guest_ticks;
+#endif
 /* TOTK_UNCAPPED (Mac and iPhone, default on; =0 off): like vsync off in other games. The game no longer waits for the display: it is
    paced by our own clock at UNCAPPED_HZ, and the display link shows the newest finished frame at every refresh (older ones
    are merged away, as when the game runs ahead). The ceiling is 120 because the real-time frame step (game_patches.c)
@@ -3345,6 +3353,26 @@ static int uncapped_cap(int scr) {
 }
 void nvn_present_config(int hz, int display_mode) { g_hz = g_paced_hz = hz; g_display_mode = display_mode; }
 static void present_cfg(const win_t *o) {
+#if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+    /* NVN registration is an ELF constructor, before Android loads settings
+     * and redirects stderr. Cache launch policy only on the live present path,
+     * even when a probe has already supplied g_hz through nvn_present_config. */
+    static int display_lock_started;
+    if (!display_lock_started) {
+        display_lock_started = 1;
+        g_uncapped_display_lock = uncapped_display_lock_config(getenv("TOTK_UNCAPPED_DISPLAY_LOCK"));
+        g_uncapped_display_margin = uncapped_display_margin_config(getenv("TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN"));
+        g_uncapped_display_slots = vk_present_slots_config(getenv("TOTK_PRESENT_SLOTS"));
+        if (g_uncapped_display_slots == VK_PRESENT_SLOTS_CONFIG_AUTO40) {
+            const char *u = getenv("TOTK_UNCAPPED"), *hz = getenv("TOTK_UNCAPPED_HZ");
+            if (!u || strcmp(u, "1") || !hz || strcmp(hz, "40"))
+                g_uncapped_display_slots = VK_PRESENT_SLOTS_CONFIG_OFF;
+        }
+        LOG("[totk-display-lock] TOTK_UNCAPPED_DISPLAY_LOCK=%d (default 1); producer only, trusted clock + active slots; minimum margin=max(3000ppm,100000ns)", g_uncapped_display_lock);
+        LOG("[totk-display-margin] TOTK_UNCAPPED_DISPLAY_LOCK_MARGIN=%s (default adaptive); adaptive step=100000ns/1s quiet=60s decay=10000ns/5s cap=2%% of slot",
+            g_uncapped_display_margin ? "adaptive" : "fixed");
+    }
+#endif
     if (g_hz >= 0) return;
     // 有窗口仍缺省 display 间隔模式；无窗口缺省 game 模式。环境变量可覆盖固定 60 Hz。
     // With a window the default is still display interval mode; without a window the default is game mode. Environment variables can override the fixed 60 Hz.
@@ -3355,6 +3383,7 @@ static void present_cfg(const win_t *o) {
     { const char *u = getenv("TOTK_UNCAPPED"), *f60 = getenv("TOTK_FPS60");   // the original 30-frame mode needs fixed pacing; MetalFX interpolation suspends it while on (uncapped_now)
       g_uncapped = !e && realtime && !(u && !strcmp(u, "0")) && !(f60 && !strcmp(f60, "0")) && g_hz < UNCAPPED_HZ; }
 #if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+    g_use_guest_ticks = !e && !mtl_link_active() && !acquire_clock_on();
     /* Display pacing is an explicit Android policy: keep the guest's requested
      * interval, never silently enter the inherited 120-Hz uncapped mode. */
     if (mtl_link_active()) { g_uncapped = 0; g_hz = g_paced_hz = scr; }
@@ -3420,6 +3449,25 @@ static unsigned present_ticks(const win_t *o) {   /* display ticks per game fram
         return g_fps_auto_ticks; /* Exact adaptive alone may shorten host pacing. */
     if ((runtime_android_fps_auto_active() || runtime_fps_hybrid_selected()) && g_fps_auto_ticks>ticks)
         ticks=g_fps_auto_ticks;
+#if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+    /* NVN intervals count the guest's60Hz ticks, not panel refreshes. Using
+     * interval2 directly at120Hz doubled the selected30fps mode. Convert once
+     * here so acquire waits, credits and queued presents share the same units.
+     * Adaptive returns physical slots above; interpolation/uncapped own theirs.
+     * Round up on panels without an exact divisor. Round measured Hz first:
+     * fractional rates and callback calibration noise near60/120Hz must not
+     * add a whole refresh. Durations still use the precise observed period. */
+    if (g_use_guest_ticks && !uncapped_now() && !dm_detclock_enabled() && mfx_enabled() == MFX_OFF &&
+            !g_display_mode && !runtime_android_fps_auto_active() &&
+            !runtime_fps_hybrid_selected() && !runtime_fps_adaptive_selected()) {
+        uint64_t refresh = runtime_android_display_period(1);
+        if (refresh) {
+            uint64_t hz = (1000000000ull + refresh / 2) / refresh;
+            uint64_t physical = ((uint64_t)ticks * hz + 59) / 60;
+            ticks = !physical ? 1 : physical > UINT32_MAX ? UINT32_MAX : (unsigned)physical;
+        }
+    }
+#endif
     if (acquire_clock_on()) return cutscene_present_ticks(ticks);
     /* TOTK_MFX / key 2: MetalFX makes the frame between two game frames. Half the refresh rate: the game presents every
        second display tick (50 + 50 on a 100 Hz display); 30+30: hz / 30 ticks (2 at 60 Hz; at 100 Hz the own clock paces,
@@ -3509,6 +3557,70 @@ void dm_nvn_probe_present_interval(void) {
     atomic_store(&g_uncapped_interval, saved_flag);
     LOG("[present-interval] %d pacing cases passed", checked);
 }
+#if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+extern int runtime_cutscene_present_floor_active(void) __attribute__((weak_import));
+/* Keep present_period/ticks authoritative for queued slots, cutscenes and
+ * diagnostics. Only the legacy producer availability clock runs slightly
+ * ahead; auto40 still receives exactly25ms and reserves three120Hz refreshes. */
+static uint64_t uncapped_producer_period(uint64_t requested, uint64_t now) {
+    static uncapped_display_lock clock;
+    static uncapped_display_margin margin;
+    static uint64_t logged_period;
+    static uint64_t rejected_target, rejected_refresh;
+    if (!g_uncapped_display_lock) return requested;
+    uint64_t period = requested, refresh = 0;
+    runtime_display_lock_observation observation = {0};
+    int active = uncapped_now() && !dm_detclock_enabled() && mfx_enabled() == MFX_OFF &&
+        g_hz > 0 && requested == 1000000000ull / (unsigned)g_hz &&
+        g_uncapped_display_slots && runtime_android_display_lock_clock(&observation, now) &&
+        (observation.flags & (RUNTIME_DISPLAY_LOCK_CALLBACK | RUNTIME_DISPLAY_LOCK_FENCE));
+    refresh = observation.effective_ns;
+    if (active && g_uncapped_display_slots == VK_PRESENT_SLOTS_CONFIG_AUTO40)
+        active = g_hz == 40 && refresh >= 8000000 && refresh <= 8650000;
+    /* Read-only safety query: do not change the cutscene tick diagnostics. */
+    if (active && runtime_cutscene_present_floor_active && runtime_cutscene_present_floor_active())
+        active = 0;
+    period = uncapped_display_lock_period(&clock, requested, refresh,
+        observation.nominal_ns, active, now);
+    if (g_uncapped_display_margin) {
+        runtime_present_slot_events events = runtime_android_present_slot_events();
+        uint64_t slot = clock.period_ns ? clock.ticks * refresh : 0;
+        uint64_t minimum = slot * UNCAPPED_DISPLAY_LOCK_MARGIN_PPM / 1000000;
+        if (minimum < UNCAPPED_DISPLAY_LOCK_MARGIN_MIN_NS) minimum = UNCAPPED_DISPLAY_LOCK_MARGIN_MIN_NS;
+        uint64_t before = margin.extra_ns;
+        uint64_t extra = uncapped_display_margin_update(&margin, slot, minimum,
+            observation.nominal_ns, clock.ticks, events.late, events.skipped, observation.epoch, now);
+        if (extra != before)
+            LOG("[totk-display-margin] extra=%llu ns minimum=%llu ns cap=%llu ns late=%llu skipped=%llu; %s",
+                (unsigned long long)extra, (unsigned long long)minimum,
+                (unsigned long long)(slot * UNCAPPED_MARGIN_CAP_PCT / 100),
+                (unsigned long long)events.late, (unsigned long long)events.skipped,
+                !slot ? "inactive reset" : extra > before ? "widen" : "quiet decay/clock clamp");
+        if (slot) {
+            uint64_t lead = slot - period + extra;
+            uint64_t cap = slot * UNCAPPED_MARGIN_CAP_PCT / 100;
+            period = slot - (lead > cap ? cap : lead);
+        }
+    }
+    if (clock.non_integral) {
+        if (rejected_target != requested || rejected_refresh != refresh)
+            LOG("[totk-display-lock] not locked: target %.3f ms is not a whole number of refreshes (%.3f ms)",
+                requested / 1e6, refresh / 1e6);
+        rejected_target = requested; rejected_refresh = refresh;
+    } else rejected_target = rejected_refresh = 0;
+    if (period != logged_period) {
+        LOG("[totk-display-lock] period=%llu ns requested=%llu ns refresh=%llu ns n=%u source=%s; %s",
+            (unsigned long long)period, (unsigned long long)requested,
+            (unsigned long long)refresh, clock.ticks,
+            observation.flags & RUNTIME_DISPLAY_LOCK_FENCE ? "present-fence" :
+            observation.flags & RUNTIME_DISPLAY_LOCK_CALLBACK ? "Choreographer" : "nominal-warmup",
+            clock.period_ns ? "locked" : clock.non_integral ? "not locked (non-integer refresh ratio)" :
+            "fixed fallback (warmup/inactive/cutscene)");
+        logged_period = period;
+    }
+    return period;
+}
+#endif
 int (*g_nvn_loadscreen_up)(void);   // 宿主登记：读取画面此刻是否开着（diag.c 订阅界面消息时填；图形单测里为空 = 不设闸） | host registration: whether the loading screen is up right now (filled in when diag.c subscribes to UI messages; null in graphics unit tests = no gate)
 // The present itself: screenshot hook, then the present queue (returns at once). frame != 0 (translation thread): also the
 // replay frame number, which the synchronous path sets at the end of nvnQueuePresentTexture.
@@ -3742,6 +3854,9 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     uint64_t period = present_period(o), slot = dm_detclock_enabled() ? guest_ns() : now_ns();
     int fixed_clock = acquire_clock_on() || acquire_slack_mode() == ACQUIRE_SLACK_PREDICT;
     if (!fixed_clock) {
+#if defined(__ANDROID__) && defined(TOTK_ANDROID_APP)
+        period = uncapped_producer_period(period, slot);
+#endif
         nvn_pacer pc = {o->pace};
         slot += nvn_pace(&pc, slot, period);
         o->pace = pc.target;

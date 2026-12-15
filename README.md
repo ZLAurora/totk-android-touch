@@ -460,6 +460,11 @@ the game up again on another storage.
 **The game stutters the first time I enter a new place.** A shader is being translated; it happens once per new
 shader. See [docs/shader-list.md](docs/shader-list.md).
 
+**Samsung: the game slows down with a controller until I touch the screen.** Version 1.1.0 should already prevent this.
+If it still happens, a user reports that marking TotK Native as a game helps: Galaxy Store → Good Lock →
+Game Booster+ module → *Game category settings* → tick *TotK Native*.
+Reported on a Galaxy Z Fold 7; we could not test it. Please let us know how it goes in [issue #40](https://github.com/AurelioB/totk-android/issues/40).
+
 **Sound crackles.** Set *Controls & audio → Audio latency* to *Safe*. Missing dialogue or music: see
 [docs/audio-troubleshooting.md](docs/audio-troubleshooting.md).
 

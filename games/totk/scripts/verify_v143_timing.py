@@ -22,7 +22,7 @@ def main():
  assert hashlib.sha256(raw).hexdigest()==expected['rewritten_sha256']['main.patched.bin']
  layout=json.loads(layout_path.read_text())[0]['layout']
  executable=str(out/'v143-timing-fixture')
- subprocess.run(shlex.split(args.cc)+['-D_DEFAULT_SOURCE','-std=c11','-O1','-Wall','-Wextra','-Werror','-Iruntime','scripts/v143_timing_fixture.c','runtime/game_patches_v143.c','android/gfx/host_test_support.c','-lm','-o',executable],check=True)
+ subprocess.run(shlex.split(args.cc)+['-D_DEFAULT_SOURCE','-std=c11','-O1','-Wall','-Wextra','-Werror','-Iruntime','scripts/v143_timing_fixture.c','runtime/game_patches_v143.c','runtime/game_data.c','android/gfx/host_test_support.c','-lm','-o',executable],check=True)
  target=out/'main-timing-fixture.bin'
  fixture_env={k:v for k,v in os.environ.items() if not k.startswith('TOTK_')}|{'TOTK_REALTIME':'1','TOTK_FPS60':'1','TOTK_OUTPUT_RES':'0','TOTK_ASPECT':'0','TOTK_CLOTH_REALTIME':'1','TOTK_HIGHFPS_FIX':'1'}
  # Steady high refresh and jitter must preserve elapsed time. Hitches retain
@@ -114,7 +114,7 @@ def main():
  ios_build_checked=False
  if sys.platform.startswith('linux'):
   ios_executable=str(out/'v143-timing-ios-fixture')
-  subprocess.run(shlex.split(args.cc)+['-D_DEFAULT_SOURCE','-DTARGET_OS_IPHONE=1','-DTARGET_OS_OSX=0','-std=c11','-O1','-Wall','-Wextra','-Werror','-Iruntime','scripts/v143_timing_fixture.c','runtime/game_patches_v143.c','android/gfx/host_test_support.c','-lm','-o',ios_executable],check=True)
+  subprocess.run(shlex.split(args.cc)+['-D_DEFAULT_SOURCE','-DTARGET_OS_IPHONE=1','-DTARGET_OS_OSX=0','-std=c11','-O1','-Wall','-Wextra','-Werror','-Iruntime','scripts/v143_timing_fixture.c','runtime/game_patches_v143.c','runtime/game_data.c','android/gfx/host_test_support.c','-lm','-o',ios_executable],check=True)
   embedded_source=out/'main-timing-embedded-fixture.bin';embedded_source.write_bytes(without_floor(patched))
   embedded,embedded_getter=consume_fixture('ios-build',adaptive_env,(bits(1.5),),embedded_source,ios_executable)
   assert embedded[:len(raw)]==without_floor(patched),'iOS compile-time path changed embedded legacy code'

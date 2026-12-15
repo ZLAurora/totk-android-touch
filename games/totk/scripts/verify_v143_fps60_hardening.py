@@ -121,6 +121,7 @@ def main():
         '-I' + str(compat), '-include', str(compat / 'darwin_compat.h'),
         '-I' + str(ROOT / 'third_party/d2r_gfx/host'), '-I' + str(ROOT / 'runtime'),
         '-I' + str(out), str(ROOT / 'scripts/v143_fps60_hardening_fixture.c'),
+        str(ROOT / 'runtime/game_data.c'),
         str(ROOT / 'android/gfx/host_test_support.c'), '-lm', '-o', str(fixture)], check=True)
     # Avoid accidentally inheriting optional patches or a device/operator profile.
     env = {key: value for key, value in os.environ.items() if not key.startswith(('TOTK_', 'DM_'))}

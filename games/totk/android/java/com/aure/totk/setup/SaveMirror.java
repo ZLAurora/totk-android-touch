@@ -103,7 +103,7 @@ public final class SaveMirror {
     }
     private static SaveManager.Manifest readSync(Context context) {
         try {
-            SaveManager.Manifest m = SaveManager.Manifest.parse(new String(Files.readAllBytes(new File(context.getFilesDir(), SYNC_FILE).toPath()), StandardCharsets.UTF_8));
+            SaveManager.Manifest m = SaveManager.Manifest.read(new File(context.getFilesDir(), SYNC_FILE));
             return m.folder.equals(folderString(context)) ? m : null;
         } catch (IOException missing) { return null; }
     }
@@ -112,7 +112,7 @@ public final class SaveMirror {
         m.exportedAt = SaveManager.isoTime(System.currentTimeMillis()); m.appVersion = appVersion(context); m.device = Build.MODEL;
         m.folder = folderString(context);
         m.files.addAll(live.files);
-        Settings.writeAtomic(context.getFilesDir(), SYNC_FILE, m.toJson());
+        m.writeAtomic(new File(context.getFilesDir(), SYNC_FILE));
     }
     static String appVersion(Context context) {
         try { return context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName; }
@@ -308,13 +308,7 @@ public final class SaveMirror {
     static SaveManager.Selection stageFolder(Context context, Uri tree, File staged) throws IOException {
         File direct = FileAccess.directFolder(context, tree);
         if (direct != null) {
-            SaveManager.Selection selection = SaveManager.select(SaveManager.candidates(direct));
-            SaveManager.delete(staged);
-            if (!staged.mkdirs()) throw new IOException("cannot create " + staged);
-            for (SaveManager.Candidate c : selection.files)
-                try (InputStream in = new FileInputStream(new File(direct, selection.sources.get(c.path)))) { SaveManager.copyLimited(in, new File(staged, c.path), c.size, c.mtime); }
-            if (selection.manifestSource != null)
-                try (InputStream in = new FileInputStream(new File(direct, selection.manifestSource))) { SaveManager.verifyAgainst(staged, SaveManager.Manifest.parse(SaveManager.readText(in, 4L << 20))); }
+            SaveManager.Selection selection = SaveManager.extractFolder(direct, staged);
             Log.i(TAG, "import: staged " + selection.files.size() + " files from " + direct + " (direct)");
             return selection;
         }
@@ -329,7 +323,7 @@ public final class SaveMirror {
         for (SaveManager.Candidate c : selection.files)
             try (InputStream in = folder.open(docs.get(selection.sources.get(c.path)))) { SaveManager.copyLimited(in, new File(staged, c.path), c.size, c.mtime); }
         if (selection.manifestSource != null)
-            try (InputStream in = folder.open(docs.get(selection.manifestSource))) { SaveManager.verifyAgainst(staged, SaveManager.Manifest.parse(SaveManager.readText(in, 4L << 20))); }
+            try (InputStream in = folder.open(docs.get(selection.manifestSource))) { SaveManager.verifyAgainst(staged, SaveManager.Manifest.read(in)); }
         return selection;
     }
     /** Stage the save set in a picked zip. With All files access the zip is read where it is; otherwise it is copied to
@@ -396,8 +390,8 @@ public final class SaveMirror {
     // ---------- in-game: push after each save ----------
     /** Game process: watches <private>/state/save-generation (rewritten by the runtime after each completed save)
      * once a second; 3 s after the last change it uploads a stable snapshot on its own thread (a save in progress
-     * postpones it by a second at a time). flush() pushes a pending change right away (the game is leaving the
-     * foreground); close() waits briefly for an upload. */
+     * postpones it by a second at a time). flush() keeps new committed generations urgent until resumed(), so a
+     * save finishing after display sleep is not delayed again. close() waits briefly for an upload. */
     public static final class Watcher {
         private static final long DEBOUNCE_MS = 3000, POLL_MS = 1000, RETRY_MS = 1000;
         private final Context context;
@@ -405,7 +399,7 @@ public final class SaveMirror {
         private final Thread thread;
         private final Object wake = new Object();
         /** Guarded by wake. Interrupts are never used: they would close the FileChannels of an upload in progress. */
-        private boolean stop, flush, busy;
+        private boolean stop, flush, busy, paused;
         private Watcher(Context context) {
             this.context = context.getApplicationContext();
             generation = new File(new File(this.context.getFilesDir(), "state"), "save-generation");
@@ -429,11 +423,13 @@ public final class SaveMirror {
             while (true) {
                 String now = read();
                 long t = SystemClock.elapsedRealtime();
-                if (!now.equals(seen)) { seen = now; due = t + DEBOUNCE_MS; }
+                boolean changed = !now.equals(seen);
+                if (changed) seen = now;
                 boolean run;
                 synchronized (wake) {
                     if (stop) return;
-                    run = due != 0 && (t >= due || flush);
+                    if (changed) due = t + (paused ? 0 : DEBOUNCE_MS);
+                    run = (changed || due != 0) && (t >= due || flush);
                     flush = false;
                     busy = run;
                     if (!run) {
@@ -448,8 +444,9 @@ public final class SaveMirror {
                 synchronized (wake) { busy = false; wake.notifyAll(); }
             }
         }
-        /** Push a pending save now instead of after the debounce (the game is leaving the foreground). */
-        public void flush() { synchronized (wake) { flush = true; wake.notifyAll(); } }
+        /** Push pending and later save completions promptly until gameplay resumes; unchanged generations do no work. */
+        public void flush() { synchronized (wake) { paused = flush = true; wake.notifyAll(); } }
+        public void resumed() { synchronized (wake) { paused = false; } }
         /** Stop watching; waits up to waitMs for an upload in progress (and a pending save picked up by flush). */
         public void close(long waitMs) {
             long end = SystemClock.elapsedRealtime() + waitMs;
@@ -514,7 +511,7 @@ public final class SaveMirror {
         void list(String id, String prefix, Map<String, Doc> out) throws IOException {
             for (Doc d : children(id)) {
                 if (d.name == null) continue;
-                if (out.size() > SaveManager.MAX_ENTRIES) throw new SaveManager.Invalid("too_many", "more than " + SaveManager.MAX_ENTRIES + " entries");
+                if (out.size() > SaveManager.MAX_ENTRIES) throw new SaveManager.Invalid("too_many", out.size() + " entries (limit " + SaveManager.MAX_ENTRIES + ")");
                 if (d.dir()) list(d.id, prefix + d.name + "/", out);
                 else out.put(prefix + d.name, d);
             }
@@ -579,6 +576,7 @@ public final class SaveMirror {
             folder.list(dirId(dir), "", docs);
             Map<String, long[]> out = new HashMap<>();
             for (Map.Entry<String, Doc> e : docs.entrySet()) {
+                if (SaveManager.partial(e.getKey())) continue;
                 out.put(e.getKey(), new long[]{e.getValue().size, e.getValue().mtime});
                 fileDocs.put(dir + "/" + e.getKey(), e.getValue());
             }

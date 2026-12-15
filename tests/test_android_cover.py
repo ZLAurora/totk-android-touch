@@ -128,6 +128,11 @@ class CoverSessionTests(unittest.TestCase):
         calls = self.calls('tokens-global')
         self.assert_starts(calls, [4, 4])
 
+    def test_same_panel_refresh_preserves_token_when_owner_loses_top_readiness(self):
+        calls = self.calls('same-panel-owner-loses-top')
+        self.assert_starts(calls, [4])
+        self.assertEqual(calls, [('start', 4, calls[0][2]), ('finish', calls[0][2])])
+
 
 if __name__ == '__main__':
     unittest.main()

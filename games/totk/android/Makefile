@@ -188,8 +188,8 @@ $(OUT)/totk-native: $(RUNTIME_O) $(GFX_O)
 	$(CC) -pie -rdynamic $(PGO_LDFLAGS) -o $@ $^ $(OPUS_LIB) $(VPX_LIB) $(PLATFORM_LIBS)
 	@echo "built $@ ($(TARGET), $(VERSION), GPU $(GPU)$(if $(PGO_ID), PGO $(PGO_ID)))"
 
-# libtotk.map: only ANativeActivity_onCreate and the companion's JNI_OnLoad are exported, so the runtime's symbols bind
-# inside the library.
+# libtotk.map exports the NativeActivity/JNI entrypoints and GameHold's exact JNI methods only;
+# the remaining runtime symbols bind inside the library.
 $(OUT)/libtotk.so: $(RUNTIME_O) $(GFX_O) $(TOTK)/android/libtotk.map $(TOTK)/android/Makefile
 	@rm -f $(OBJ)/rt/frontend_android.c.o; $(CC) $(WARN) $(COMMON) -c $(TOTK)/runtime/frontend_android.c -o $(OBJ)/rt/frontend_android.c.o   # the build time in the log is this link's
 	$(CC) -shared $(PGO_LDFLAGS) -Wl,--build-id=sha1 -Wl,--version-script=$(TOTK)/android/libtotk.map -Wl,--no-undefined -Wl,-soname,libtotk.so -o $@ $(RUNTIME_O) $(GFX_O) $(OPUS_LIB) $(VPX_LIB) $(PLATFORM_LIBS) -landroid
@@ -231,6 +231,7 @@ VKTEST_SRC := $(TOTK)/android/gfx/nvn_vk.c $(TOTK)/android/gfx/vk_load.c $(TOTK)
   $(TOTK)/runtime/fps_hybrid_runtime.c $(TOTK)/runtime/fps_adaptive_runtime.c
 VKTEST_SRC += $(TOTK)/android/gfx/vk_framegen_qcom.c $(TOTK)/android/gfx/vk_framegen_lsfg.c
 VKTEST_SRC += $(TOTK)/android/gfx/vk_sections.h $(TOTK)/android/gfx/vk_sections.inc
+VKTEST_SRC += $(TOTK)/third_party/d2r_gfx/gfx/nvn/nvn_map_warn.h
 VKTEST_FLAGS := -O1 -g $(WARN) -Wno-unused-parameter -D_GNU_SOURCE -DGPU_VK -DTOTK_VK_TESTS -I$(TOTK)/runtime -I$(TOTK)/third_party/d2r_gfx/gfx/nvn \
   -I$(TOTK)/third_party/d2r_gfx/gfx/nvn/include $(COMPAT) -fPIE -pie
 VKTEST_LIBS := -ldl -lm $(if $(filter linux,$(TARGET)),-lpthread)
@@ -269,7 +270,7 @@ $(addprefix $(OUT)/,vktest vkdrawtest vkrecspantest vkpipetest vkdrawtest-app vk
 vktest: $(OUT)/vkpositiontest
 .PHONY: vkpositiontest
 vkpositiontest: $(OUT)/vkpositiontest
-$(OUT)/vkpositiontest: $(TOTK)/android/gfx/test_vk_position.c $(TOTK)/android/gfx/vk_position.h $(TOTK)/android/gfx/vk_seed_pack.h
+$(OUT)/vkpositiontest: $(TOTK)/android/gfx/test_vk_position.c $(TOTK)/android/gfx/vk_position.h $(TOTK)/android/gfx/vk_varyings.h $(TOTK)/android/gfx/vk_seed_pack.h
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 -D_GNU_SOURCE -O1 -g $(WARN) -o $@ $<
 $(addprefix $(OUT)/,vktest vkdrawtest vkrecspantest vkpipetest vkdrawtest-app vkoverlaytest vkposttest vkframegentest vknativeuitest vkxlatetest vkpcachetest poolfintest vkreplaypintest vkrectest vkcanvastest): $(TOTK)/android/gfx/vk_position.h
@@ -412,6 +413,10 @@ displayclocktest: $(OUT)/displayclocktest
 $(OUT)/displayclocktest: $(TOTK)/android/gfx/test_display_clock.c $(TOTK)/android/gfx/display_clock.h $(TOTK)/android/gfx/vk_present_slots.h $(TOTK)/android/gfx/acquire_clock.h $(TOTK)/android/gfx/predict_pace.h $(TOTK)/runtime/present_clock.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOSTTEST_FLAGS) -o $@ $<
+uncappeddisplaylocktest: $(OUT)/uncappeddisplaylocktest
+$(OUT)/uncappeddisplaylocktest: $(TOTK)/android/gfx/test_uncapped_display_lock.c $(TOTK)/android/gfx/uncapped_display_lock.h $(TOTK)/android/gfx/uncapped_display_margin.h $(TOTK)/android/gfx/vk_present_slots.h
+	@mkdir -p $(dir $@)
+	$(CC) $(HOSTTEST_FLAGS) -O2 -Werror -o $@ $<
 acquireslacktest: $(OUT)/acquireslacktest
 $(OUT)/acquireslacktest: $(TOTK)/android/gfx/test_acquire_slack.c $(TOTK)/third_party/d2r_gfx/gfx/nvn/nvn_pace.h
 	@mkdir -p $(dir $@)
@@ -441,10 +446,10 @@ $(OUT)/fpsadaptivetest: $(TOTK)/runtime/test_fps_adaptive_runtime.c $(TOTK)/runt
 	@mkdir -p $(dir $@)
 	$(CC) $(HOSTTEST_FLAGS) -D_GNU_SOURCE -DGPU_VK -DTOTK_VK_TESTS -o $@ $(filter %.c,$^) -lm -lpthread
 fps60patchtest: $(OUT)/fps60patchtest
-$(OUT)/fps60patchtest: $(TOTK)/runtime/test_v143_fps60_patch_table.c $(TOTK)/runtime/game_patches_v143.c $(TOTK)/runtime/game_patches.h $(TOTK)/runtime/runtime.h
+$(OUT)/fps60patchtest: $(TOTK)/runtime/test_v143_fps60_patch_table.c $(TOTK)/runtime/game_patches_v143.c $(TOTK)/runtime/game_data.c $(TOTK)/android/gfx/host_test_support.c $(TOTK)/runtime/game_patches.h $(TOTK)/runtime/runtime.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOSTTEST_FLAGS) -DTOTK_GAME_V143=1 -I$(TOTK)/android/compat/include -include $(TOTK)/android/compat/include/darwin_compat.h \
-	  -I$(TOTK)/third_party/d2r_gfx/host -I$(TOTK)/runtime -o $@ $< -lm -lpthread
+	  -I$(TOTK)/third_party/d2r_gfx/host -I$(TOTK)/runtime -o $@ $< $(TOTK)/runtime/game_data.c $(TOTK)/android/gfx/host_test_support.c -lm -lpthread
 fpsautoscenetest: $(OUT)/fpsautoscenetest
 $(OUT)/fpsautoscenetest: $(TOTK)/android/gfx/test_fps_auto_scene.c $(TOTK)/android/gfx/fps_auto_scene.h $(TOTK)/android/gfx/fps_auto.h
 	@mkdir -p $(dir $@)
@@ -457,6 +462,11 @@ presentslottest: $(OUT)/presentslottest
 $(OUT)/presentslottest: $(TOTK)/android/gfx/test_present_slots.c $(TOTK)/android/gfx/vk_present_slots.h $(TOTK)/android/gfx/framegen_slots.h $(TOTK)/android/gfx/vk_present_fence.h $(TOTK)/android/gfx/vk_present_cadence.h $(TOTK)/runtime/present_clock.h $(TOTK)/runtime/present_timeline.h $(TOTK)/runtime/present_predict.h
 	@mkdir -p $(dir $@)
 	$(CC) $(HOSTTEST_FLAGS) -O2 -Werror -o $@ $<
+.PHONY: presentslacktest
+presentslacktest: $(OUT)/presentslacktest
+$(OUT)/presentslacktest: $(TOTK)/android/gfx/test_present_slack.c $(TOTK)/runtime/present_slack.h $(TOTK)/runtime/present_timeline.h $(TOTK)/android/gfx/vk_present_cadence.h
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pthread -o $@ $<
 presentfencetest: $(OUT)/presentfencetest
 $(OUT)/presentfencetest: $(TOTK)/android/gfx/test_present_fence.c $(TOTK)/android/gfx/vk_present_fence.h $(TOTK)/android/gfx/vk_present_cadence.h $(TOTK)/runtime/present_predict.h
 	@mkdir -p $(dir $@)
@@ -586,6 +596,7 @@ clean:
 	rm -f $(OUT)/texelregiontest
 	rm -f $(OUT)/vkcanvastest
 	rm -f $(OUT)/poolfintest
+	rm -f $(OUT)/presentslacktest
 	rm -f $(VKTEST_FRONTEND) $(VKTEST_FRONTEND:.o=.d)
 .PHONY: all clean vkprobe vktest vktest-app threadplacetest frametimelinetest framefencetest acquireclocktest displaypacetest displayclocktest acquireslacktest predictpacetest predictbudgettest adrenogmemtest fpsautotest fpsautoscenetest fpsautoblocktest presentfencetest vktest-overlay vkposttest companiontest FORCE psotracetest
 .PHONY: framegenslottest presentslottest vkframegentest framegenmathtest framegenbudgettest framegendeptest gpuitimingtest

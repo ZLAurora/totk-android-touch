@@ -8,6 +8,11 @@ import hashlib
 import json
 import struct
 import sys
+import os
+import shlex
+import subprocess
+import tempfile
+import importlib.util
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +27,8 @@ parser.add_argument('--report', help='validation report naming their hashes (def
 parser.add_argument('--out', help='game-data folder for runtime-tables.bin (default build/game-data/<version>)')
 parser.add_argument('--exefs', help='folder of the original modules (default extracted/<version>/exefs of the work folder '
                                     'the report\'s paths are relative to)')
+parser.add_argument('--mod-safety-emitter', default=os.environ.get('TOTK_SAFETY_CLI'),
+                    help='host rewrite_cli executable; otherwise build it with the existing pinned Capstone dependency')
 args = parser.parse_args()
 version = args.version
 OUT = Path(args.out) if args.out else ROOT / f'build/game-data/{version}'
@@ -161,6 +168,43 @@ size = strings_offset + len(strings)
 header = struct.pack('<8s8sIIQQQQQ', b'TOTKTAB1', version.encode(), len(modules), 1, main['probe_plt'], slot, strings_offset,
                      len(strings), size)
 assert len(header) == HEADER and all(len(r) == RECORD for r in records)
+# Android v143's exact sidecar comes from the SAME C emitter as device setup,
+# never from editable diagnostic TSVs. Other profiles keep their existing output.
+if version == 'v143':
+    pins = json.loads((ROOT / 'assets/expected-v1.4.3.json').read_text())
+    if main['sha256'] == pins['android_rewritten_sha256']['main.patched.bin']:
+        sidecar = REWRITTEN / 'mod-safety-v1.bin'
+        def file_sha(path):
+            with path.open('rb') as f:
+                return hashlib.file_digest(f, 'sha256').hexdigest()
+        if not sidecar.is_file() or file_sha(sidecar) != pins['android_mod_safety_sha256']:
+            source = EXEFS / 'main'
+            assert file_sha(source) == pins['exefs_sha256']['main'], 'Unverified main safety source'
+            rewrite = ROOT / 'android/setup/rewrite'
+            with tempfile.TemporaryDirectory(prefix='.mod-safety-', dir=REWRITTEN) as staging:
+                staging = Path(staging)
+                emitter = args.mod_safety_emitter
+                if not emitter:
+                    spec = importlib.util.spec_from_file_location('mod_safety_deps', rewrite / 'deps.py')
+                    deps = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(deps)
+                    work = ROOT / 'build/setup-rewrite'
+                    work.mkdir(parents=True, exist_ok=True)
+                    prefix = deps.prepare_capstone(work, work / 'capstone-host.log', target='host')
+                    emitter = staging / 'rewrite_cli'
+                    sources = [rewrite / f for f in ('rewrite.c', 'nso.c', 'tables.c', 'rw_util.c', 'code.c', 'rewrite_cli.c')]
+                    subprocess.run([*shlex.split(os.environ.get('HOST_CC', 'cc')), '-O2', '-std=gnu11', '-Wall', '-Werror',
+                                    '-I', rewrite, '-I', prefix / 'include', *sources,
+                                    prefix / 'lib/libcapstone.a', '-pthread', '-o', emitter], check=True)
+                subprocess.run([str(emitter), 'safety', str(source), str(staging), main['sha256']], check=True)
+                generated = staging / sidecar.name
+                assert file_sha(generated) == pins['android_mod_safety_sha256'], 'Mod safety differs from its pin'
+                generated.replace(sidecar)
+                fd = os.open(REWRITTEN, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
 tables = OUT / 'runtime-tables.bin'
 tables.with_suffix('.partial').write_bytes(header + b''.join(records) + arrays + strings)
 tables.with_suffix('.partial').replace(tables)

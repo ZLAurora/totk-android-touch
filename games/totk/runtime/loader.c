@@ -27,11 +27,17 @@
 #if TOTK_PINNED
 #include "totk_pins.h"   /* scripts/make_pins_header.py from assets/expected-v1.4.3.json (android/Makefile) */
 #endif
+#include "mod_runtime_apply.h"
 #if defined(__APPLE__)
 pthread_key_t runtime_keys[8];   /* Linux / Android: host_tp.c */
 #endif
 static uint64_t timer_calls, svc_calls;
-_Noreturn void runtime_fail(const char *message) { fprintf(stderr,"[totk] FAIL: %s\n",message); exit(1); }
+_Noreturn void runtime_fail(const char *message) {
+ if(runtime_mods_user_active()&&strncmp(message,"[mods]",6)){
+  fputs("[mods] {\"ok\":false,\"code\":\"native_failure\",\"message\":",stderr);mods_log_string(message);fputs("}\n",stderr);
+ }
+ fprintf(stderr,"[totk] FAIL: %s\n",message); exit(1);
+}
 static void need(bool c,const char *m) { if(!c) runtime_fail(m); }
 /* The three modules' tables (layout, symbols, relocations, gates) derived from the player's verified rewrites:
    runtime-tables.bin in the game data folder (game_data.h; scripts/prepare_runtime.py on a PC, the app's setup on the
@@ -720,6 +726,9 @@ int main(int argc,char **argv) {
  for(unsigned i=0;i<NM;i++)map_module(&modules[i],argv[1]);
  __atomic_store_n(&modules_published,1,__ATOMIC_RELEASE);
  for(unsigned i=0;i<NM;i++)relocate(&modules[i]);
+#if defined(TOTK_GAME_V143)
+ for(unsigned i=0;i<NM;i++)if(!strcmp(modules[i].name,"main"))runtime_mods_apply(&modules[i],argv[1]);
+#endif
  for(unsigned i=0;i<NM;i++)if(!strcmp(modules[i].name,"main"))runtime_game_patches(&modules[i]);
 #if !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"export-ios")){const char *out=getenv("TOTK_EXPORT_IOS");need(out!=NULL,"export-ios needs TOTK_EXPORT_IOS=<dir>");export_ios_text(argv[1],out);return 0;}

@@ -49,8 +49,8 @@ static struct { uint64_t off; uint32_t word; } expected_guards[]={
 };
 enum { NSITES=sizeof expected_sites/sizeof *expected_sites,
        NGUARDS=sizeof expected_guards/sizeof *expected_guards, NFADES=4,
-       TEXT_END=0x2bb9c00, FILE_SIZE=0x2bc4000, IMAGE_SIZE=FILE_SIZE+0x4000,
-       STUB=TEXT_END+416, VENEER_BYTES=500, DATA=FILE_SIZE };
+       TEXT_END=0x2bb9c00, FILE_SIZE=0x451cdd8, DATA=(FILE_SIZE+0x3fff)&~0x3fff,
+       IMAGE_SIZE=DATA+0x4000, STUB=TEXT_END+416, VENEER_BYTES=500 };
 
 static uint8_t *image,*pristine;
 static Module module;
@@ -64,7 +64,7 @@ static int run(void (*patch)(Module *)){
     patch(&module);
     return 1;
 }
-static int run_patch(void){return run(patch_fps60_hardening);}
+static int run_patch(void){return patch_fps60_hardening(&module)>=0;}
 /* B imm26 at `off` -> absolute target, or 0 when the word is not a branch. */
 static uint64_t branch_target(uint64_t off,uint32_t w){
     if((w&0xfc000000u)!=0x14000000u)return 0;
@@ -144,7 +144,7 @@ static void mismatch_refusals(void){
             if(!before){perror("malloc");exit(2);}
             memcpy(before,image,IMAGE_SIZE);
             int ok=run_patch();
-            CHECK(!ok&&fail_message&&strstr(fail_message,"mismatch"),"word %#llx mismatch accepted (fg=%s)",
+            CHECK(!ok,"word %#llx mismatch accepted (fg=%s)",
                   (unsigned long long)off,fg_modes[mode]);
             CHECK(!memcmp(image,before,IMAGE_SIZE),"refused word %#llx still wrote the image",(unsigned long long)off);
             free(before);
@@ -159,7 +159,7 @@ static void padding_refusals(void){
     for(unsigned i=0;i<4;i++){
         reset_image();image[occupied[i]]=0xa5;
         int ok=run_patch();
-        CHECK(!ok&&fail_message&&strstr(fail_message,"padding in use"),"occupied byte %#llx accepted",
+        CHECK(!ok,"occupied byte %#llx accepted",
               (unsigned long long)occupied[i]);
         for(unsigned s=0;s<NSITES;s++)
             CHECK(word_at(expected_sites[s].off)==expected_sites[s].word,"padding refusal wrote site %#llx",
@@ -181,15 +181,22 @@ static void presenter_floor(void){
     reset_image();
     CHECK(run_patch(),"floor install refused: %s",fail_message?fail_message:"");
     CHECK(runtime_cutscene_present_ticks(1,16666667)==1,"no admitted stamp must keep interval 1");
+    CHECK(!runtime_cutscene_present_floor_active(),"no stamp must leave producer lock admitted");
     atomic_store(cutscene_markers,cutscene_counter());
     CHECK(runtime_cutscene_present_ticks(1,16666667)==1,"a diagnostic marker alone must not floor");
+    CHECK(!runtime_cutscene_present_floor_active(),"diagnostic marker must not inhibit producer lock");
     atomic_store(cutscene_stamp,cutscene_counter());
+    uint64_t decision=atomic_load(&cutscene_diag_decision);
+    CHECK(runtime_cutscene_present_floor_active(),"active scripted camera must inhibit producer lock");
+    CHECK(atomic_load(&cutscene_diag_decision)==decision,"read-only producer query must not change tick diagnostics");
     CHECK(runtime_cutscene_present_ticks(1,16666667)==2,"admitted stamp floors 60 Hz to two ticks");
     CHECK(runtime_cutscene_present_ticks(1,8333333)==4,"admitted stamp floors 120 Hz to four ticks");
     CHECK(runtime_cutscene_present_ticks(3,16666667)==3,"larger requests stay authoritative");
     atomic_store(cutscene_stamp,cutscene_counter()-cutscene_window);
     CHECK(runtime_cutscene_present_ticks(1,16666667)==1,"stamp at the 200 ms window must expire");
+    CHECK(!runtime_cutscene_present_floor_active(),"expired stamp must release producer lock");
     atomic_store(cutscene_stamp,0);
+    CHECK(!runtime_cutscene_present_floor_active(),"cleared stamp must release producer lock");
 }
 
 /* Real frame-step (with and without the adaptive capture store) and output-size

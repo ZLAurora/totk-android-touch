@@ -5,6 +5,94 @@ import java.util.Locale;
 /** Every user-visible menu and setup text, in one place so a translation only has to replace this class.
  * The APK has no resource table (it is built without aapt2), so strings cannot live in res/values. */
 final class Strings {
+    static final String MODS = "Mods";
+    static final String MODS_BLOCKED = "The mod plan could not be started";
+    static final String MODS_RECOVERY = "Mod changes couldn't be finished";
+    static final String MODS_RECOVERY_DISCARD = "Discard unfinished change";
+    static final String MODS_RECOVERY_DISCARD_HINT = "Kept files go to the game folder's mods/discarded-<uuid>/. If interrupted, reopening Mods finishes preservation. Affected mods remain off until their installed files are revalidated.";
+    static final String MODS_RECOVERY_DISCARDED = "Unfinished change discarded. Mods remain off until revalidated in Details.";
+    static final String MODS_REVALIDATE = "Revalidate installed files";
+    static final String MODS_REVALIDATE_HINT = "Check all installed game files, patches and metadata before allowing this mod into the plan again.";
+    static final String MODS_VANILLA = "Start without mods once";
+    static final String MODS_VANILLA_HINT = "Keeps built-in port patches; does not change your mods, options, or order";
+    static final String MODS_NEXT = "Next start";
+    static final String MODS_INTRO = "TotK 1.4.3 · Applies next start · First mod wins game-file conflicts";
+    static final String MODS_ADD = "Add mod", MODS_ADD_HINT = "Import a folder or ZIP of full RomFS files and main IPS/IPS32/pchtxt patches";
+    static final String MODS_SCAN = "Scan for new folders", MODS_SCAN_HINT = "Find hand-placed mods; review each folder before installing";
+    static final String MODS_DROP = "Add mods here", MODS_COPY_PATH = "Copy path";
+    static final String MODS_DROP_HINT = "Copy folders here over USB. Android may hide Android/data from on-device file managers; Folder import also works.";
+    static final String MODS_ADOPT_HINT = "Review a staged copy through the normal import preview. The app never changes or deletes the original folder; you can delete it with a file manager after importing. Code patches require your review.";
+    static final String MODS_ADOPTED = "Imported. The original folder is still in %s; you can delete it with a file manager.";
+    static final String MODS_SOURCE_CHANGED = "This previously imported folder changed. Review it as a new source.";
+    static final String MODS_IMPORTED_BEFORE = "Imported before. Review this folder as a new source.";
+    static final String MODS_ORDER = "Change order", MODS_ORDER_HINT = "Highest priority first. A lower mod's options never outrank a higher mod. Code overlaps always block.";
+    static final String MODS_EMPTY = "No mods installed. Add a folder or ZIP to begin.";
+    static final String MODS_ON = "On", MODS_OFF = "Off", MODS_ENABLE = "Enable ", MODS_ENABLE_ACTION = "Enable mod";
+    static final String MODS_FILES = "Files", MODS_PATCHES = "Patches", MODS_OPTIONS = "Options", MODS_CONFLICTS = "Conflicts";
+    static final String MODS_FILES_HINT = "Searchable, paged game-file inventory with option ownership and effective winners";
+    static final String MODS_PATCHES_HINT = "Only matching main patches can be selected; every selected file is checked again before Play";
+    static final String MODS_CONFLICTS_HINT = "Whole-file duplicates: first wins. File/directory collisions, protected built-ins, and overlapping code writes block Play.";
+    static final String MODS_INTERRUPTED = "The previous modded startup was interrupted before its first game frame. This does not prove a mod caused it. Review mods or start without mods once.";
+    static final String MODS_PREVIEW = "Import preview", MODS_WORK = "Mod operation";
+    static final String MODS_CANCEL_HINT = "Cancel before installation leaves the catalog unchanged. Once the atomic commit starts, it finishes and reports the real result.";
+    static final String MODS_FOLDER = "Folder", MODS_FOLDER_HINT = "Choose a mod folder, a full-file export, or its romfs folder";
+    static final String MODS_ZIP = "ZIP file", MODS_ZIP_HINT = "ZIP only; native .tkcl changelogs need a full-file export";
+    static final String MODS_NAME = "Mod display name", MODS_IGNORED = " ignored files";
+    static final String MODS_AMBIGUOUS = "These sibling folders could be separate mods or variants. Choose their meaning; nothing is flattened automatically.";
+    static final String MODS_COLLECTION = "Import as separate mods", MODS_COLLECTION_HINT = "Each candidate keeps its own enable switch, options, and priority";
+    static final String MODS_VARIANTS = "These are variants of one mod", MODS_VARIANTS_HINT = "One mutually exclusive Variant group; choose explicitly before installation";
+    static final String MODS_LAYOUT = "Detected layout: ", MODS_CANDIDATES = " mod candidate(s)";
+    static final String MODS_REPLACE = "Replace ", MODS_REPLACE_HINT = "Preserves this installed mod's ID, priority and compatible option choices; old payload stays until commit";
+    static final String MODS_REVIEW = "Review files and options", MODS_REVIEW_HINT = "Normalize the staged payload, check original-file hashes and inspect patch identities";
+    static final String MODS_UNSUPPORTED = "Required unsupported content:";
+    static final String MODS_FILES_ONLY = "Import game files only";
+    static final String MODS_FILES_ONLY_WARNING = "Omits ALL code patches and unsupported components. The original mod may not function. This choice is recorded in its warnings.";
+    static final String MODS_REVIEWED = "I reviewed the selected options, compatibility and warnings";
+    static final String MODS_REVIEW_REQUIRED = "Review the warnings first. Required unsupported content needs the explicit Import game files only choice.";
+    static final String MODS_INSTALL = "Install", MODS_INSTALL_HINT = "Validate the complete selected code set, then commit these mods together";
+    static final String MODS_INSTALLED = "Installed: ", MODS_EFFECTIVE = "Selected payload: ", MODS_IMPORTED = "Imported: ", MODS_SOURCE = "Source: ", MODS_VERSION = "Version: ";
+    static final String MODS_INTERVALS = "Code ranges:";
+    static final String MODS_REMOVED = "This mod was removed.";
+    static final String MODS_DELETE = "Delete mod — ", MODS_DELETE_ACTION = "Delete this mod";
+    static final String MODS_DELETE_HINT = "Removed from activation first; physical cleanup runs in the background";
+    static final String MODS_NO_SAVES = "Deletes only this installed mod. Saves are not deleted.";
+    static final String MODS_BACKUP = "Back up saves";
+    static final String MODS_SAVE_RISK = "Mods can change saves permanently or fail at startup or later. Export a backup in Saves before enabling. Disabling a mod does not restore an older save.";
+    static final String MODS_COMPANION_WARNING = "Companion art stays vanilla. Modded maps/UI may disagree; the existing second-screen setting can be turned off.";
+    static final String MODS_WHOLE_FILES = "Equal paths replace complete assets; they are not merged. Disjoint filenames do not prove game compatibility.";
+    static final String MODS_BASE = "Common/base content is always included. Selected options precede base, with higher declared priority first.";
+    static final String MODS_SELECTED = " selected options · ", MODS_PATCH_SELECTED = " selected patch files";
+    static final String MODS_CHOOSE_ONE = "Choose one", MODS_OPTIONAL = "Optional: choose zero or one";
+    static final String MODS_CHOOSE_MULTI = "Choose one or more", MODS_OPTIONAL_MULTI = "Optional: choose any";
+    static final String MODS_SELECTED_STATE = "Selected", MODS_NOT_SELECTED = "Not selected", MODS_DEFAULT = "Default";
+    static final String MODS_SAVE = "Save", MODS_SAVE_PLAY = "Save and start", MODS_DISCARD_PLAY = "Discard and start";
+    static final String MODS_DEFAULTS = "Restore mod defaults", MODS_DEFAULTS_HINT = "Only this mod's option and patch choices; required groups still need a valid selection";
+    static final String MODS_MOVE_HINT = "Select for Move up / Move down", MODS_UP = "Move up", MODS_DOWN = "Move down";
+    static final String MODS_OTHER_BUILD = "For another build or refused", MODS_NO_PATCHES = "No code patches in this mod.";
+    static final String MODS_BLOCKING = "Blocking: ", MODS_WARNING = "Warning: ", MODS_WINS = " wins over ";
+    static final String MODS_CONFLICT_LIMIT = "Native conflict details are bounded to 500 file-winner rows; a bounded view is not proof that omitted files do not conflict.";
+    static final String MODS_COPY_DIAGNOSTICS = "Copy diagnostics", MODS_DIAGNOSTICS_HINT = "Structured validation metadata only; no mod payloads";
+    static final String MODS_COPIED = "Diagnostics copied", MODS_CHECK = "Check again";
+    static final String MODS_SEARCH = "Search paths", MODS_PREVIOUS = "Previous page", MODS_NEXT_PAGE = "Next page", MODS_PAGE_LIMIT = "100 paths per page";
+    static final String MODS_ADDED = "Added", MODS_REPLACED = "Replaced", MODS_INACTIVE = "Inactive", MODS_WINNING = "Winning", MODS_SHADOWED = "Shadowed by ";
+    static final String MODS_DISCARD = "Discard changes", MODS_KEEP_EDITING = "Keep editing";
+    static final String MODS_UNSAVED = "Unsaved mod changes", MODS_UNSAVED_HINT = "Save or explicitly discard these options/order before leaving or starting the game.";
+    static final String MODS_FINISH_IMPORT = "Finish or cancel the mod import before starting the game.";
+    static final String MODS_LEGACY = "Existing manually installed mods", MODS_LEGACY_HINT = "Review and migrate the unmanaged root before a modded start";
+    static final String MODS_MIGRATE = "Migrate existing mods";
+    static final String MODS_LEGACY_BODY = "Validate the old manifest or scan romfs, then import it as one mod. Existing managed mods remain. Unrelated legacy files are retained as non-active attachments.";
+    static final String MODS_ATTACHMENTS = "Non-active legacy attachments", MODS_ATTACHMENT_HINT = "Retained at this game-folder path for export. These files never enter the active plan; remove them only after keeping anything you need.";
+    static final String MODS_CLEANUP = "Removing legacy attachments";
+    static final String MODS_CLEANUP_PENDING = "Removed from activation · cleanup pending";
+    static final String MODS_CLEANUP_HINT = "Retained bytes are not active. Close the game and select to retry cleanup; this row stays until removal succeeds.";
+    static final String MODS_DRAFT_CONFLICTS = "Conflicts for these unsaved choices/order";
+    static final String MODS_EXPAND = "Show choices", MODS_COLLAPSE = "Hide choices";
+    static final String MODS_CHANGING = "Changing mods";
+    static final String MODS_CANCELLED = "Cancelled";
+    static final String MODS_CLOSE_FIRST = "Close the game before changing mods";
+    static final String MODS_SAFETY_INPUTS = "Original setup files for code-patch safety";
+    static final String MODS_SAFETY_INPUTS_HINT = "Existing installs may need their original Base, Update and Keys picks (or decrypted ExeFS folder) again. Only verified main metadata is prepared; game images, rewrite tables and other setup stages are not replaced.";
+    static final String MODS_SAFETY_PREPARE = "Prepare code-patch safety", MODS_SAFETY_PREPARING = "Preparing code-patch safety";
     private Strings() { }
 
     static final String APP = "TotK Native";
@@ -86,8 +174,13 @@ final class Strings {
     static final String WHEN_STARTS = "when the game starts";
     static final String LOCKED_FRAMEGEN = "Set by frame generation";
     static String latencyConstraint(Settings settings) {
-        return "40".equals(settings.get("frame_rate")) ? "Fixed for 40 fps"
-                : "unlimited".equals(settings.get("frame_rate")) ? "Fixed for Unlimited" : LOCKED_FRAMEGEN;
+        if ("on".equals(settings.get("frame_gen"))) return LOCKED_FRAMEGEN;
+        switch (settings.get("frame_rate")) {
+            case "30": return "Fixed for 30 fps";
+            case "40": return "Fixed for 40 fps";
+            case "unlimited": return "Fixed for Unlimited";
+            default: return LOCKED_FRAMEGEN;
+        }
     }
     static final String NEEDS_UPSCALER = "Needs an upscaler (FSR 1 or Snapdragon GSR)";
     static final String HOLD = "Yes · press ";
@@ -168,14 +261,15 @@ final class Strings {
             case "buttons": return "Which face button is the Switch's A";
             case "audio_latency": return "Low · Balanced · Safe";
             case "game_language": return "Text and voices in the game";
-            case "rumble": return "Vibration strength · Off";
+            case "rumble": return "Off · 25–400 % of the game's signal";
             case "motion": return "Aiming by tilting the device or controller";
             default: return "";
         }
     }
     static String optionText(String key) {
         switch (key) {
-            case "frame_rate": return "How often the game itself updates. 30 fps is what the game was made for. "
+            case "frame_rate": return "How often the game itself updates. 30 fps is what the game was made for; "
+                    + "on Snapdragon 7 Gen 4-class chips, it uses its own clock with fixed presentation timing and latency. "
                     + "40 fps is a middle ground: Smoothest on 120 Hz displays; on 60 Hz it is uneven. "
                     + "The app requests 120 Hz but cannot override your display settings. "
                     + "40, 60 and Unlimited turn frame generation off. 60 fps doubles the work for the processor and GPU; busy areas may drop below it. "
@@ -214,7 +308,8 @@ final class Strings {
             case "game_language": return "The language of the game's text and voices. Device language follows this device's first "
                     + "language when the game has it, and falls back to English otherwise.";
             case "rumble": return "The game's rumble on the controller's motors when it has its own, otherwise on this device's "
-                    + "vibration motor. Off gives the game no rumble at all.";
+                    + "vibration motor. Off gives the game no rumble at all. Above 100 %, the game's rumble signal is amplified "
+                    + "up to the motor's maximum; it cannot exceed the hardware's strength.";
             case "motion": return "The game's motion controls (aiming the bow, some puzzles) from the controller's gyroscope when it "
                     + "has one, otherwise from this device's. The game's own options can still turn motion aiming off.";
             default: return "";
@@ -233,7 +328,7 @@ final class Strings {
                 switch (value) { case "tl": return "Top left"; case "tr": return "Top right"; case "bl": return "Bottom left"; default: return "Bottom right"; }
             case "buttons": return value.equals("xbox") ? "Xbox" : "Nintendo";
             case "game_language": return languageName(value);
-            case "rumble": return value.equals("0") ? "Off" : value + " %";
+            case "rumble": return value.equals("0") ? "Off" : value + " %" + (Integer.parseInt(value) > 100 ? " (amplified)" : "");
             default: return value.isEmpty() ? value : Character.toUpperCase(value.charAt(0)) + value.substring(1);
         }
     }
@@ -329,8 +424,8 @@ final class Strings {
             + "Turnip .zip (AdrenoTools format) or a 64-bit ARM .so; only the driver library is copied into the game folder and used instead.";
     static final String RERUN_TEXT = "Opens setup again to pick different files. Steps that are already finished and still match "
             + "are kept.";
-    static final String DELETE_TEXT = "Removes the imported game data from this device. Saves, menu settings and a custom driver stay. "
-            + "To play again you will need your files and to run setup again.";
+    static final String DELETE_TEXT = "Removes the imported game data and every installed mod, option payload and legacy attachment from this device. Saves and menu settings stay. "
+            + "Export anything you need first. To play again you will need your files and to run setup again.";
     /** The game data size (DataSize): measuring while a walk runs, unknown when it failed or ran out of time. */
     static String size(long bytes) { return bytes == DataSize.MEASURING ? MEASURING : bytes < 0 ? SIZE_UNKNOWN : bytes(bytes); }
 
@@ -340,7 +435,7 @@ final class Strings {
     static final String STORAGE_TEXT = "Where the imported game data lives. Internal storage is the app's own storage: the "
             + "fastest place, and nothing else on the device can change it. An SD card frees room on the device. A folder you "
             + "choose (on internal storage or a card) needs All files access. Moving copies everything, checks it again in the "
-            + "new place, and only then removes the old copy. Saves always stay on the device.";
+            + "new place, and only then removes the old copy. All installed mods and their selectable variants move too; their bytes are included above. Saves always stay on the device.";
     static final String STORAGE_TITLE = "Where to keep the game data";
     static final String STORAGE_LEAD = "Internal storage is fastest: the game starts and loads new areas quicker from it. "
             + "Moving takes a while; the data is checked again in the new place before the old copy is removed.";
@@ -511,7 +606,10 @@ final class Strings {
         switch (code == null ? "" : code) {
             case "absolute": case "traversal": return "This dump has file names that point outside its folder, so it was not imported.";
             case "symlink": return "This dump contains links, which a save set never has, so it was not imported.";
-            case "too_many": return "This has more than 500 files, so it is not a TotK save set.";
+            case "too_many": return "This exceeds the limit of " + SaveManager.MAX_FILES + " save files or "
+                    + SaveManager.MAX_ENTRIES + " dump entries" + (detail == null ? "." : ": " + detail);
+            case "path_bytes": return "The relative file names exceed " + SaveManager.MAX_PATH_BYTES
+                    + " bytes (" + (SaveManager.MAX_PATH_BYTES >> 20) + " MiB) for one save set" + (detail == null ? "." : ": " + detail);
             case "too_big": return "This is larger than 128 MB, so it is not a TotK save set.";
             case "huge_file": return "It contains a file far larger than any save file, so it was not imported.";
             case "no_saves": return "No TotK saves found. A save set has slot_00 … slot_05 folders with progress.sav, or option.sav.";
@@ -704,6 +802,9 @@ final class Strings {
 
     static String error(String code) {
         switch (code == null ? "" : code) {
+            case "romfs_integrity": return "The base and update did not combine into the expected data: a dump may differ, "
+                    + "or there may be a problem reading it. Verify or re-dump both files with your dump tool. "
+                    + "Use the original 1.0.0 base and the 1.4.3 update. Share details helps us investigate.";
             case "hash_mismatch": return "A file does not match Tears of the Kingdom 1.4.3. Make sure the dump is complete "
                     + "(all split parts, update applied), then choose it again.";
             case "missing_input": return "Something is missing. Choose every requested file, then resume.";

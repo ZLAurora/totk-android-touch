@@ -35,6 +35,7 @@ class AndroidNativeUiPolicy(unittest.TestCase):
 #include <stdio.h>
 #include <string.h>
 #include "vk_present_policy.h"
+#include "android_launch_env.h"
 static int handheld;
 static int runtime_handheld_mode(void) { return handheld; }
 ''' + policy + '''
@@ -80,7 +81,7 @@ int main(int argc,char **argv) {
         flags = [flag for name in ('CPPFLAGS', 'CFLAGS', 'LDFLAGS')
                  for flag in shlex.split(os.environ.get(name, ''))]
         result = subprocess.run([*compiler, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
-                                 *flags, '-I', str(ROOT / 'games/totk/android/gfx'),
+                                 *flags, '-I', str(ROOT / 'games/totk/android/gfx'), '-I', str(ROOT / 'games/totk/runtime'),
                                  str(probe), '-o', str(cls.probe)], capture_output=True, text=True)
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
@@ -91,16 +92,29 @@ int main(int argc,char **argv) {
         timeline_end = cls.source.index('typedef struct {', timeline_start)
         timeline_lifecycle = cls.source[timeline_start:timeline_end]
         lifecycle_probe = directory / 'lifecycle_probe.c'
-        lifecycle_probe.write_text('''#include <stdint.h>
+        lifecycle_probe.write_text('''#define __ANDROID__ 1
+#define TOTK_ANDROID_APP 1
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
+#include <stdatomic.h>
+#include "present_clock.h"
+#include "display_pace.h"
 #include "present_timeline.h"
+#include "present_slack.h"
+static _Atomic int present_slack_on;
+static runtime_present_slack_snapshot present_slack_snapshot;
 static pthread_mutex_t display_mu = PTHREAD_MUTEX_INITIALIZER;
+static int present_slots_on=1,present_slots_auto,display_refresh_observed;
+static unsigned display_callback_calibrated,display_fence_calibrated;
+static int64_t display_period_ns=16666667;
+static uint64_t display_nominal_period_ns=16666667,display_refresh_frame_ns;
+static display_pacer display_clock={.frame_ns=1000};
 static uint64_t lifecycle_now = 1000;
 static int adaptive_lifecycle_calls, adaptive_window, adaptive_paused;
 static uint64_t runtime_now_ns(void) { return ++lifecycle_now; }
-static int runtime_android_adaptive_slots_active(void) { return 1; }
+int runtime_android_adaptive_slots_active(void) { return 1; }
 static void adaptive_lifecycle(int window, int paused) {
     adaptive_lifecycle_calls++; adaptive_window=window; adaptive_paused=paused;
 }
@@ -123,6 +137,7 @@ static void surface_parent_retry(ANativeActivity *a, ANativeWindow *window, cons
     (void)a; (void)event;
     if (window == g_window) { retry_count++; retried_window = window; }
 }
+static void focus_trace_reset(const char *event, int value) { (void)event; (void)value; }
 ''' + callbacks + '''
 int main(int argc, char **argv) {
     ANativeActivity activity = {0};
@@ -130,27 +145,32 @@ int main(int argc, char **argv) {
     if (argc != 2) return 2;
     if (!strcmp(argv[1], "timeline-lifecycle")) {
         present_timeline_generation=7; present_timeline_snapshot.count=2;
+        runtime_display_lock_observation published;
         present_timeline_window=1; present_timeline_paused=0;
+        present_slack_on=1; atomic_store(&present_slack_snapshot.count,2);
         present_timeline_lifecycle(-1,1);
         int paused=present_timeline_generation==8 && !present_timeline_snapshot.count &&
             present_timeline_window==1 && present_timeline_paused==1 &&
+            !atomic_load(&present_slack_snapshot.count) && atomic_load(&present_slack_snapshot.sequence)==2 &&
             adaptive_slots_epoch_ns==1001 && adaptive_lifecycle_calls==1 && adaptive_window==-1 && adaptive_paused==1 &&
-            watch_paused==1;
+            watch_paused==1 && runtime_android_display_lock_clock(&published,1000) && published.epoch==8;
         present_timeline_snapshot.count=2;
         present_timeline_lifecycle(0,-1);
         int destroyed=present_timeline_generation==9 && !present_timeline_snapshot.count &&
             !present_timeline_window && present_timeline_paused==1 &&
             adaptive_slots_epoch_ns==1002 && adaptive_lifecycle_calls==2 && adaptive_window==0 && adaptive_paused==-1 &&
-            watch_paused==1;
+            watch_paused==1 && runtime_android_display_lock_clock(&published,1000) && published.epoch==9;
         present_timeline_lifecycle(1,0);
         int resumed=present_timeline_generation==10 && present_timeline_window==1 && !present_timeline_paused &&
             adaptive_slots_epoch_ns==1003 && adaptive_lifecycle_calls==3 && adaptive_window==1 && adaptive_paused==0 &&
-            !watch_paused;
+            !watch_paused && runtime_android_display_lock_clock(&published,1000) && published.epoch==10;
         present_timeline_snapshot.count=2;
         present_timeline_lifecycle(-1,-1);
         printf("%d %d %d %d\\n",paused,destroyed,resumed,
             present_timeline_generation==11 && !present_timeline_snapshot.count &&
-            adaptive_slots_epoch_ns==1004 && adaptive_lifecycle_calls==4 && adaptive_window==-1 && adaptive_paused==-1);
+            adaptive_slots_epoch_ns==1004 && adaptive_lifecycle_calls==4 && adaptive_window==-1 && adaptive_paused==-1 &&
+            runtime_android_display_lock_clock(&published,1000) && published.epoch==11 &&
+            !atomic_load(&present_slack_snapshot.count) && atomic_load(&present_slack_snapshot.sequence)==8);
         return 0;
     }
     if (!strcmp(argv[1], "resize-current")) on_window_resized(&activity, &current_window);
@@ -169,6 +189,7 @@ int main(int argc, char **argv) {
         cls.lifecycle_probe = directory / 'lifecycle_probe'
         result = subprocess.run([*compiler, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
                                  *flags, '-pthread', '-I', str(ROOT / 'games/totk/runtime'),
+                                 '-I', str(ROOT / 'games/totk/android/gfx'),
                                  str(lifecycle_probe), '-o', str(cls.lifecycle_probe)],
                                 capture_output=True, text=True)
         if result.returncode:
@@ -231,7 +252,77 @@ int main(int argc,char **argv) {
                                 capture_output=True, text=True)
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
+        cls.build_guest_geometry_probe(directory, compiler, flags)
         cls.build_f3_trace_probes(directory, compiler, flags)
+
+    @classmethod
+    def build_guest_geometry_probe(cls, directory, compiler, flags):
+        # Compile the presenter's actual source/destination setup and consuming
+        # setGeometry call. The sink observes geometry, not Android/HWC scaling.
+        start = cls.draw_source.index('                    ARect src = {0, 0,')
+        end = cls.draw_source.index('                    int use_timeline=', start)
+        consume = cls.draw_source.index('                    ASurfaceTransaction_setGeometry(', end)
+        consume_end = cls.draw_source.index(';', consume) + 1
+        source = directory / 'guest_geometry.c'
+        source.write_text(r'''#include <stdio.h>
+#include <stdlib.h>
+#include "vk_present_policy.h"
+typedef struct { int32_t left,top,right,bottom; } ARect;
+static struct { uint32_t w,h; } g_ahb[1];
+static int g_pres_guest_output=1,g_guest_extent_cached;
+static void ASurfaceTransaction_setGeometry(void *tx,void *surface,
+        const ARect *src,const ARect *dst,int transform) {
+    (void)tx;(void)surface;
+    printf("%d %d %d %d %d %d %d %d %d\n",src->left,src->top,src->right,src->bottom,
+        dst->left,dst->top,dst->right,dst->bottom,transform);
+}
+int main(int argc,char **argv) {
+    if (argc!=8) return 2;
+    g_guest_extent_cached=atoi(argv[1]);
+    uint32_t pw=strtoul(argv[2],NULL,10),ph=strtoul(argv[3],NULL,10);
+    unsigned rotation=(unsigned)atoi(argv[4]);
+    vk_present_rect fit=vk_present_guest_fit(strtoul(argv[5],NULL,10),strtoul(argv[6],NULL,10),pw,ph);
+    g_pres_guest_output=atoi(argv[7]);
+    struct { uint32_t w,h; vk_present_rect guest_fit; unsigned rotation; } frame={
+        fit.w,fit.h,fit,rotation},*b=&frame;
+    vk_present_extent physical=vk_present_rotate_extent(fit.w,fit.h,rotation);
+    g_ahb[0].w=physical.w;g_ahb[0].h=physical.h;
+    int i=0; void *tx=NULL,*surface=NULL;
+''' + cls.draw_source[start:end] + cls.draw_source[consume:consume_end] + r'''
+    return 0;
+}
+''')
+        cls.guest_geometry = directory / 'guest_geometry'
+        result = subprocess.run([*compiler, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
+                                 *flags, '-I', str(ROOT / 'games/totk/android/gfx'),
+                                 str(source), '-o', str(cls.guest_geometry)], capture_output=True, text=True)
+        if result.returncode:
+            raise AssertionError(result.stdout + result.stderr)
+
+    def test_ahb_guest_destination_consumer_enlarges_only_when_both_axes_fit(self):
+        cases = (
+            (2400, 1504, 1920, 1080, (1920, 1080), (0, 77, 2400, 1427)),
+            (1920, 1080, 1920, 1080, (1920, 1080), (0, 0, 1920, 1080)),
+            (1920, 1200, 1920, 1080, (1920, 1080), (0, 60, 1920, 1140)),
+            (1280, 800, 1920, 1080, (1280, 720), (0, 40, 1280, 760)),
+            (2560, 1080, 1920, 1080, (1920, 1080), (320, 0, 2240, 1080)),
+            (1920, 1080, 1280, 720, (1280, 720), (0, 0, 1920, 1080)),
+            # The queued fit already contains the effective 2:1 shown aspect.
+            (2400, 1504, 2160, 1080, (2160, 1080), (0, 152, 2400, 1352)),
+        )
+        for cached in (0, 1):
+            for rotation, inverse in enumerate((0, 7, 3, 4)):
+                for ww, wh, gw, gh, buffer, destination in cases:
+                    with self.subTest(cache=cached, rotation=rotation, window=(ww, wh), canvas=(gw, gh)):
+                        result = subprocess.run([str(self.guest_geometry),
+                                                 *map(str, (cached, ww, wh, rotation, gw, gh, 1))],
+                                                capture_output=True, text=True, check=True)
+                        bw, bh = buffer[::-1] if rotation & 1 else buffer
+                        self.assertEqual(tuple(map(int, result.stdout.split())),
+                                         (0, 0, bw, bh, *destination, inverse))
+        result = subprocess.run([str(self.guest_geometry), '1', '2400', '1504', '0', '1920', '1080', '0'],
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(tuple(map(int, result.stdout.split())), (0, 0, 1920, 1080, 0, 0, 2400, 1504, 0))
 
     @classmethod
     def build_f3_trace_probes(cls, directory, compiler, flags):

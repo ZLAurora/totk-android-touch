@@ -18,6 +18,8 @@ for name in ('main','sdk','subsdk0'):
 # Added by the rewriter port once its reference tables writer exists; consumers test #ifdef.
 if 'android_runtime_tables_sha256' in pins:
     rows.append(('ANDROID_RUNTIME_TABLES_SHA256',f'"{sha(pins["android_runtime_tables_sha256"],"runtime tables")}"'))
+if 'android_mod_safety_sha256' in pins:
+    rows.append(('ANDROID_MOD_SAFETY_SHA256',f'"{sha(pins["android_mod_safety_sha256"],"mod safety")}"'))
 size=pins['romfs']['size'];assert isinstance(size,int) and size>0
 rows+=[('ROMFS_SIZE',f'{size}ULL'),('ROMFS_SHA256',f'"{sha(pins["romfs"]["sha256"],"romfs")}"'),
        ('ROMFS_INDEX_SHA256',f'"{sha(pins["romfs_index_sha256"],"romfs index")}"')]

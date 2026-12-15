@@ -19,8 +19,11 @@ import java.util.Map;
  *    profile soc                   Settings.profile, profileKnown and socClass ('-' = null SOC_MODEL), space-separated
  *    first soc                     Settings.firstRun values
  *    latency k=v...                whether the effective latency is fixed by the selected timing mode
+ *    latencysoc soc k=v...         whether latency is fixed for this chip and mode
+ *    latencyhint soc k=v...        effective fixed-latency label, or '-' when selectable
  *    env locale k=v...             Settings.env(locale) with newlines as '|' ('-' = no locale)
  *    envset locale k=v...          defaults, sequential Settings.set, then env text (for mode transitions)
+ *    envsetsoc soc locale k=v...   sequential Settings.set with this chip, then env text
  *    envsoc soc locale k=v...      Settings.env(locale) from a stored map with this chip
  *    envfirst soc locale          Settings.firstRun(soc).env(locale)
  *    envpreset name locale k=v...  apply a preset, then Settings.env(locale)
@@ -75,12 +78,22 @@ public final class SettingsProbe {
                 }
                 case "first": answer = dump(Settings.firstRun(w.length > 1 ? w[1] : null)); break;
                 case "latency": answer = String.valueOf(new Settings(pairs(w, 1), null).latencyLocked()); break;
+                case "latencysoc": answer = String.valueOf(new Settings(pairs(w, 2), w[1]).latencyLocked()); break;
+                case "latencyhint": {
+                    Settings s = new Settings(pairs(w, 2), w[1]);
+                    answer = s.latencyLocked() ? Strings.latencyConstraint(s) : "-"; break;
+                }
                 case "defaults": { Settings s = new Settings(pairs(w, 3), w[2]); s.defaults(w[1], w[2]); answer = dump(s); break; }
                 case "env": answer = new Settings(pairs(w, 2), null).env(w[1].equals("-") ? null : w[1]).replace('\n', '|'); break;
                 case "envset": {
                     Settings s = new Settings(null, null);
                     for (Map.Entry<String, String> e : pairsInOrder(w, 2)) s.set(e.getKey(), e.getValue());
                     answer = s.env(w[1].equals("-") ? null : w[1]).replace('\n', '|'); break;
+                }
+                case "envsetsoc": {
+                    Settings s = new Settings(null, w[1]);
+                    for (Map.Entry<String, String> e : pairsInOrder(w, 3)) s.set(e.getKey(), e.getValue());
+                    answer = s.env(w[2].equals("-") ? null : w[2]).replace('\n', '|'); break;
                 }
                 case "envsoc": answer = new Settings(pairs(w, 3), w[1]).env(w[2].equals("-") ? null : w[2]).replace('\n', '|'); break;
                 case "envfirst": answer = Settings.firstRun(w[1]).env(w[2].equals("-") ? null : w[2]).replace('\n', '|'); break;

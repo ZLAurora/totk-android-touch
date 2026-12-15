@@ -295,6 +295,181 @@ class Containers(Base):
                 self.assertEqual(p.returncode, 1)
 
 
+class RomfsDiagnostics(Base):
+    """Synthetic containers plus a controlled tool process exercise production merge rejection and result JSON.
+    No hactool replacement is shipped: the test executable only supplies specific log/exit outcomes."""
+    def setUp(self):
+        super().setUp()
+        self.base_nca = nca(True)
+        self.base = self.dir / 'base.nsp'
+        self.base.write_bytes(partition([('program.nca', self.base_nca), ('a.tik', ticket())]))
+        self.base_header = bytearray(b''.join(decrypt(HEADER, modes.XTS(i.to_bytes(16, 'big')),
+                                                    self.base_nca[i * 512:(i + 1) * 512]) for i in range(6)))
+        self.update_header = bytearray(self.base_header)
+        self.update_header[0x604] = 4
+        self.update_header[0x2a0:0x2c0] = hashlib.sha256(self.update_header[0x600:0x800]).digest()
+        self.update_nca = b''.join(encrypt(HEADER, modes.XTS(i.to_bytes(16, 'big')),
+                                          self.update_header[i * 512:(i + 1) * 512]) for i in range(6)) + self.base_nca[0xc00:]
+        self.update = self.dir / 'update.nsp'
+        self.update.write_bytes(partition([('program.nca', self.update_nca),
+                                          ('meta.cnmt.nca', nca(content=1, title=0x0100F2C0115B6800)), ('a.tik', ticket())]))
+        self.lib = self.dir / 'lib'
+        self.lib.mkdir()
+
+    @staticmethod
+    def log(failed=(5,), missing=()):
+        return ''.join(f'        Level {i} ({"FAIL" if i in failed else "GOOD"}):\n'
+                       for i in range(6) if i not in missing) + '\nDone!\n'
+
+    def merge(self, log, exit_code=0, crash=False, run=False, payload=None, pins=None, writer_error=False, cancel=False):
+        tool = self.lib / 'libhactool.so'
+        script = '#!' + sys.executable + '\nimport os, signal, sys, time\n'
+        if writer_error:
+            target = str(self.dir / 'work/romfs/romfs.bin')
+            script += (f'os.symlink("/dev/full", {target!r})\n' if writer_error == 'no_space' else f'os.mkdir({target!r})\n')
+        if payload is not None:
+            script += ('target = next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--section"))\n'
+                       + f'with open(target, "wb") as output: output.write({payload!r})\n')
+        tool.write_text(script + f'print({log!r}, flush=True)\n'
+                        + ('os.kill(os.getppid(), signal.SIGTERM)\ntime.sleep(2)\n' if cancel else
+                           'os.kill(os.getpid(), signal.SIGTERM)\n' if crash else f'sys.exit({exit_code})\n'))
+        tool.chmod(0o700)
+        work = self.dir / 'work'
+        work.mkdir(exist_ok=True)
+        if run:
+            request = self.dir / 'request.json'
+            request.write_text(json.dumps({'gameDir': str(self.dir / 'game'), 'noBackupDir': str(work),
+                                          'nativeLibDir': str(self.lib), 'stages': ['romfs'],
+                                          'inputs': {role: {'path': str(path)} for role, path in
+                                                     [('base', self.base), ('update', self.update), ('keys', self.keys)]}}))
+            return self.cli_run('run', '--request', request)
+        return self.cli_run('merge', '--base', self.base, '--update', self.update, '--keys', self.keys,
+                            '--out', work / 'romfs', '--work', work, '--nobackup', work, '--libdir', self.lib,
+                            *(['--pins', pins] if pins else []))
+
+    def assert_integrity(self, result, failed):
+        self.assertEqual(result['code'], 'romfs_integrity', result)
+        self.assertNotIn('exit 0', result['message'])
+        self.assertIn('failed its integrity check', result['message'])
+        detail = result['romfsVerification']
+        self.assertEqual(detail['ivfcFailed'], list(failed))
+        self.assertEqual(detail['ivfcGood'], [i for i in range(6) if i not in failed])
+        self.assertEqual((detail['mergedBytes'], detail['expectedBytes']), (0, PINS['romfs']['size']))
+        for role, data, header in [('base', self.base_nca, self.base_header), ('update', self.update_nca, self.update_header)]:
+            sections = []
+            for i in range(4):
+                start, end = struct.unpack_from('<II', header, 0x240 + 16 * i)
+                if end > start:
+                    sections.append({'index': i, 'offset': start * 512, 'bytes': (end - start) * 512})
+            self.assertEqual(detail[role], {'programBytes': len(data), 'sections': sections})
+        self.assertEqual(set(detail), {'ivfcGood', 'ivfcFailed', 'mergedBytes', 'expectedBytes', 'base', 'update'})
+        self.assertFalse((self.dir / 'work/romfs/romfs.bin').exists())
+
+    def test_level_five_failure_has_specific_code_and_safe_details(self):
+        p, result = self.merge(self.log())
+        self.assertEqual(p.returncode, 1)
+        self.assertEqual(result['message'], 'The merged game data failed its integrity check (IVFC level 5).')
+        self.assert_integrity(result, (5,))
+
+    def test_run_result_retains_diagnostics_after_failure_cleanup(self):
+        p, result = self.merge(self.log(), run=True)
+        self.assertEqual((p.returncode, result['stage']), (1, 'romfs'))
+        self.assert_integrity(result, (5,))
+        self.assertFalse((self.dir / 'game/extracted/v143/romfs/romfs.bin').exists())
+        self.assertTrue((self.dir / 'game/.import/hactool-romfs.log').is_file())
+
+    def test_multiple_failed_levels_are_named(self):
+        _, result = self.merge(self.log(failed=(1, 5)))
+        self.assert_integrity(result, (1, 5))
+        self.assertIn('IVFC levels 1, 5', result['message'])
+
+    def test_nonzero_crash_missing_and_contradictory_levels_stay_internal(self):
+        cases = [(self.log(), 2, False), (self.log(), 0, True),
+                 (self.log(missing=(0,)), 0, False), (self.log(failed=(), missing=(5,)), 0, False),
+                 (self.log() + '        Level 5 (GOOD):\n', 0, False)]
+        for log, code, crash in cases:
+            with self.subTest(code=code, crash=crash, log=log):
+                _, result = self.merge(log, exit_code=code, crash=crash)
+                self.assertEqual(result['code'], 'internal', result)
+                self.assertNotIn('romfsVerification', result)
+                self.assertIn('crashed (signal 15)' if crash else f'exit {code}', result['message'])
+
+    def test_mixed_tool_failures_stay_internal(self):
+        errors = ['Failed to read BKTR Virtual RomFS header!', 'Failed to read from Base NCA RomFS!',
+                  'Failed to read section!', 'Error: read failed', 'Hash Table (FAIL):', 'Superblock (INVALID):',
+                  '    Signature (FAIL):', '        Level 5 (FAIL): Error: read failed',
+                  'Fixed-Key Signature (FAIL): Error: another failure', 'NPDM Signature (FAIL): Hash Table (FAIL)']
+        for error in errors:
+            with self.subTest(error=error):
+                _, result = self.merge(self.log() + error + '\n')
+                self.assertEqual(result['code'], 'internal', result)
+                self.assertNotIn('romfsVerification', result)
+        _, result = self.merge(self.log() + '!' * 1200 + 'Error: beyond the bounded line\n')
+        self.assertEqual(result['code'], 'internal', result)
+        self.assertNotIn('romfsVerification', result)
+
+    def test_signature_exceptions_remain_exceptions_for_integrity_diagnosis(self):
+        signatures = ('Fixed-Key Signature (FAIL): ignored\nNPDM Signature (FAIL): ignored\n'
+                      '    ACID:\n        Signature Key (FAIL): ignored\n        Signature (FAIL): ignored\n'
+                      '    ACI0:\n')
+        _, result = self.merge(signatures + self.log())
+        self.assert_integrity(result, (5,))
+        _, result = self.merge(signatures + self.log() + '    Signature (FAIL): not in ACID\n')
+        self.assertEqual(result['code'], 'internal', result)
+
+    def test_pending_partial_buffer_write_failure_precedes_integrity_diagnosis(self):
+        for error, code, message in [(True, 'io', 'Is a directory'), ('no_space', 'no_space', 'No space left')]:
+            with self.subTest(error=error):
+                _, result = self.merge(self.log(), payload=bytes(256), writer_error=error)
+                self.assertEqual(result['code'], code, result)
+                self.assertNotIn('romfsVerification', result)
+                self.assertIn(message, result['message'])
+                target = self.dir / 'work/romfs/romfs.bin'
+                if target.is_dir():
+                    target.rmdir()
+
+    def test_cancel_with_failed_ivfc_keeps_cancelled_classification(self):
+        p, result = self.merge(self.log(), cancel=True)
+        self.assertEqual((p.returncode, result['code']), (3, 'cancelled'), result)
+        self.assertNotIn('romfsVerification', result)
+
+    def test_diagnostics_do_not_depend_on_rights_keys_or_signatures(self):
+        _, before = self.merge(self.log())
+        new_rights = bytes(range(32, 48))
+        changed_ticket = bytearray(ticket())
+        changed_ticket[0x2a0:0x2b0] = new_rights
+        for path, data, header, update in [(self.base, self.base_nca, self.base_header, False),
+                                           (self.update, self.update_nca, self.update_header, True)]:
+            changed = bytearray(header)
+            changed[:0x200] = bytes([37]) * 0x200   # signatures
+            changed[0x230:0x240] = new_rights
+            changed[0x300:0x340] = bytes(range(64))   # encrypted key area: unused by rights-managed fixture
+            encrypted = b''.join(encrypt(HEADER, modes.XTS(i.to_bytes(16, 'big')),
+                                         changed[i * 512:(i + 1) * 512]) for i in range(6)) + data[0xc00:]
+            entries = [('program.nca', encrypted), ('a.tik', bytes(changed_ticket))]
+            if update:
+                entries.append(('meta.cnmt.nca', nca(content=1, title=0x0100F2C0115B6800)))
+            path.write_bytes(partition(entries))
+        _, after = self.merge(self.log())
+        self.assertEqual(before['romfsVerification'], after['romfsVerification'])
+        self.assertNotIn('headerSha256', json.dumps(after))
+        self.assertNotIn(new_rights.hex(), json.dumps(after))
+
+    def test_good_ivfc_still_requires_exact_image_size_and_hash(self):
+        _, result = self.merge(self.log(failed=()))
+        self.assertEqual(result['code'], 'hash_mismatch', result)
+        self.assertNotIn('romfsVerification', result)
+
+    def test_good_ivfc_and_exact_size_still_require_pinned_hash(self):
+        payload = bytes(256)
+        pins = write_pins(self.dir / 'pins.json', len(payload), sha(b'not the image'), PINS['romfs_index_sha256'])
+        _, result = self.merge(self.log(failed=()), payload=payload, pins=pins)
+        self.assertEqual(result['code'], 'hash_mismatch', result)
+        self.assertIn('SHA-256 differs', result['message'])
+        self.assertNotIn('romfsVerification', result)
+        self.assertFalse((self.dir / 'work/romfs/romfs.bin').exists())
+
+
 class DecryptedFixture(Base):
     """The run() path with real inherited descriptors, a synthetic RomFS and pins for it (helpers only)."""
     FILES = {'Actor/Pack/a.pack.zs': b'A' * 1000, 'Actor/Pack/b.pack.zs': b'B' * 33, 'Mals/USen.Product.100.sarc.zs': os.urandom(4096),
@@ -659,6 +834,10 @@ class KeysSan(Keys):
 
 
 class ContainersSan(Containers):
+    sanitize = True
+
+
+class RomfsDiagnosticsSan(RomfsDiagnostics):
     sanitize = True
 
 

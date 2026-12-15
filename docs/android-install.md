@@ -96,16 +96,26 @@ directly next time*; long-press the app icon and choose *Settings* to reach the 
 **−** and then **R** quickly to cycle the performance overlay (off → FPS → full) for that session. An install without a
 usable shader seed (an earlier version's *Play now* could skip it, or its files were removed) shows *Shaders not built*
 and offers *Build shaders* in place of *Start game*; the game is not started without the seed.
+During launch, the game shows the current startup stage and the percentage of any data verification
+in progress. The indicator clears after the first real frame's compositor handoff; this is not
+a measurement of physical scanout.
+
+Android can reuse a verified RomFS overlay at the next launch if the manifest, replacement-file
+identity/stat metadata, base-part proofs and index digest still match. This cached proof is not
+a fresh content hash at each launch and depends on the filesystem reporting identity changes.
+Set `TOTK_ROMFS_VERIFY=full` in `totk.env` to rehash the image and overlays.
 
 ## Versions and updates
 
-App versions and the supported game version are separate: app 1.0.1 still runs your game dump 1.4.3.
+App versions and the supported game version are separate: app 1.3.0 still runs your game dump 1.4.3.
 Install a newer APK **over the existing app**, never uninstall first: saves, imported game data and settings survive.
 Only an APK for the same package signed with the same key can update it.
 
 By default the game checks GitHub's latest stable release once at startup, in the background, only on a validated
 internet connection. It sends no personal or game information, reads no response body, and never delays launch.
 Disable it in **About → Check for updates when the game starts**, or in setup's **Updates** step.
+Version 1.3.0 is initially a **pre-release**: existing installs are not offered it automatically; download and install
+its APK manually. Pre-release installs keep the normal latest-stable update check.
 **Update now** pauses the game and uses the menu's save-safe close before downloading into the app's cache.
 **Next time** keeps the version and offers **Update / Not now** before Home on the next launch, including offline.
 The download needs a connection; Cancel or an error leaves the installed app unchanged and keeps the pending version.
@@ -230,6 +240,29 @@ Saves always stay in the app's private storage, wherever the game data is. *Save
   other side is kept as a backup. If the folder is missing or access was taken away, the menu shows *Save folder
   unavailable* and nothing is deleted on either side.
 
+Zip and folder imports accept up to **16,384 save files** and **128 MiB total**; Compendium pictures count as files
+and are kept. A single recognized save/image file is limited to 32 MiB, other files to 1 MiB. Dumps are also limited
+to 65,536 entries, including files outside the selected save root (and zip directory entries). Unsafe names and
+symbolic links are refused. The file-count allowance leaves room above six independent picture books with the
+526 pictures reported in issue #19: `6 × (526 pictures + 4 slot files) + option.sav + storage key = 3,182 files`.
+That is a conservative example, not a verified maximum picture-book capacity; slot thumbnails are already inside
+`caption.sav`. The remaining allowance covers albums, other auxiliary files and fuller picture books.
+
+Import, export and save-folder sync share one name allowance: the sum of the save files' relative UTF-8 path lengths
+must be at most **4,194,304 bytes (4 MiB)**, in addition to the file-count limit. There is no new individual path-length
+limit; a few long paths (including older exports with 1,100-character paths) remain supported. Over-budget sets are
+refused before export/upload writes their files, with the path-byte limit named in the message.
+
+The manifest allowance follows from that admission rule: `6 × 4 MiB + 16,384 × 160 + 64 KiB = 27,852,800 bytes`.
+JSON escaping expands a path byte at most sixfold; each file's digest, two signed-long fields and punctuation need
+at most 146 additional bytes (160 reserved). Fixed header fields fit in the 64 KiB slack. Manifests are read and
+written as streams, retaining only known fields rather than a full JSON tree or a full encoded text buffer.
+Ignored fields are skipped with the same array/node/depth/field guards; non-path strings are limited to 1,024
+UTF-16 units. Paths share the aggregate 4 MiB allowance instead. The zip central directory is independently limited
+to 16 MiB, so unusual extra data or comments can still reach that metadata limit. Backup metadata without a
+file list is limited to the fixed 64 KiB allowance. Ten full backups can hold 1.25 GiB of save payload, plus filesystem
+blocks/metadata; an eleventh copy temporarily exists during rotation. Small files still consume filesystem blocks.
+
 Saves live in the app's private storage. Uninstalling the app removes them: export them first.
 
 ## Drivers
@@ -245,7 +278,7 @@ passes the game's startup check, so that is for testing only.
 
 ## Versions
 
-The app has its own version (e.g. 1.0.1, semantic versioning); the game version it runs (1.4.3) is shown separately. The
+The app has its own version (e.g. 1.3.0, semantic versioning); the game version it runs (1.4.3) is shown separately. The
 Android version code grows with it: major × 10000 + minor × 100 + patch (1.0.0 is 10000, 1.2.3 would be 10203), so an
 update always installs over the previous release. Release APKs are signed with one release key (certificate SHA-256
 `a9e7a2a9fad6fdaede18c45a458e4555c0904658c9d7f4b74a73d9c83b67e2bf`); test builds signed with other keys cannot be
